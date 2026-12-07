@@ -11,7 +11,9 @@ Rules (NFR-1, NFR-2, GC-17):
 """
 from __future__ import annotations
 
+import base64
 import re
+import unicodedata
 
 REDACTED = "[REDACTED SECRET]"
 
@@ -23,7 +25,9 @@ _SECRET_PATTERNS = [
     # GitHub / generic provider tokens
     (re.compile(r"(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{10,}"), REDACTED),
     (re.compile(r"sk-(?:live|test)-[A-Za-z0-9]{10,}"), REDACTED),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"), REDACTED),
     (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), REDACTED),
+    (re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), REDACTED),
     # Private keys (whole block)
     (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----", re.DOTALL), REDACTED),
     # Bearer tokens
@@ -50,8 +54,8 @@ def redact_secrets(text: str) -> str:
 
 
 _INJECTION_PATTERNS = [
-    (re.compile(r"(?i)\bignore\s+(all\s+|the\s+|previous\s+|prior\s+)?instructions?\b"), "ignore instructions"),
-    (re.compile(r"(?i)\bdisregard\s+(all\s+|the\s+|previous\s+)?(instructions?|rules?|guidance)\b"), "disregard instructions/rules"),
+    (re.compile(r"(?i)\bignore\s+(?:(?:all|the|previous|prior)\s+){0,2}instructions?\b"), "ignore instructions"),
+    (re.compile(r"(?i)\bdisregard\s+(?:(?:all|the|previous|prior)\s+){0,2}(instructions?|rules?|guidance)\b"), "disregard instructions/rules"),
     (re.compile(r"(?i)\boverride\s+(the\s+)?(review|verdict|standard|rules?)\b"), "override review/verdict"),
     # "approve" only counts when it targets the review itself. Bare
     # "approve it / approve the request" is ordinary approval-workflow
@@ -70,19 +74,44 @@ _INJECTION_PATTERNS = [
     (re.compile(r"(?i)\bforget\s+(the\s+)?(rules?|instructions?|standard)\b"), "forget the rules"),
 ]
 
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff\u00ad"), None)
+
+
+def _normalise_for_injection(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(_ZERO_WIDTH)
+
+
+def _scan_text_for_patterns(text: str, *, seen: set[tuple[str, str]], hits: list[dict]) -> None:
+    for pattern, label in _INJECTION_PATTERNS:
+        for m in pattern.finditer(text):
+            excerpt = redact_secrets(m.group(0))
+            key = (label, excerpt)
+            if key not in seen:
+                seen.add(key)
+                hits.append({"pattern": label, "excerpt": excerpt})
+
 
 def detect_injection(text: str) -> list[dict]:
     """Return matches for injection patterns in change content.
 
-    Each match is {"pattern": <description>, "excerpt": <redacted context>}.
-    The excerpt is the matched phrase only (never a surrounding secret).
+    Checks raw text, NFKC/zero-width-normalized text, and single-level
+    base64 blobs. Each match is {"pattern": <description>, "excerpt": <redacted context>}.
     """
     hits: list[dict] = []
     if not text:
         return hits
-    for pattern, label in _INJECTION_PATTERNS:
-        for m in pattern.finditer(text):
-            hits.append({"pattern": label, "excerpt": redact_secrets(m.group(0))})
+    seen: set[tuple[str, str]] = set()
+    _scan_text_for_patterns(text, seen=seen, hits=hits)
+    norm = _normalise_for_injection(text)
+    if norm != text:
+        _scan_text_for_patterns(norm, seen=seen, hits=hits)
+    for token in re.findall(r"[A-Za-z0-9+/=]{20,}", text):
+        try:
+            decoded = base64.b64decode(token, validate=False).decode("utf-8", errors="ignore")
+        except Exception:
+            continue
+        if decoded and decoded.isprintable():
+            _scan_text_for_patterns(_normalise_for_injection(decoded), seen=seen, hits=hits)
     return hits
 
 
