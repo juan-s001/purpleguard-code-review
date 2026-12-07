@@ -186,8 +186,10 @@ class TestGatherContext(unittest.TestCase):
                 fh.write("from app import get_user\n\ndef show(uid):\n    return get_user(uid)\n")
             with open(os.path.join(root, "test_app.py"), "w") as fh:
                 fh.write("from app import get_user\n\ndef test_get_user():\n    assert get_user(1)\n")
+            with open(app, encoding="utf-8") as fh:
+                app_text = fh.read()
             files = [CodeFile(path=app, language="Python",
-                              content=open(app).read())]
+                              content=app_text)]
             ctx = gather_context(files, load_review_config(repo_root=root),
                                  root=root)
             self.assertEqual(ctx["gaps"], [])

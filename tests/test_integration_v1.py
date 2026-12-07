@@ -16,6 +16,7 @@ import os
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stderr, redirect_stdout
 
 from codereview.cli import main
@@ -107,7 +108,8 @@ class TestGoldenCLI(unittest.TestCase):
                 rc = main(["golden", "run", "--mock", "--case", "GC-07",
                            "--repeat", "1", "--out", report])
             self.assertEqual(rc, 0)
-            data = json.load(open(report, encoding="utf-8"))
+            with open(report, encoding="utf-8") as fh:
+                data = json.load(fh)
             self.assertEqual(data["summary"]["cases_total"], 1)
             self.assertEqual(data["summary"]["cases_passed"], 1)
             self.assertIn("NOT PROVEN", data["summary"]["cross_model_agreement"])
@@ -332,7 +334,8 @@ class TestCiWrapper(unittest.TestCase):
                 fake_report=canned)
             self.assertEqual(proc.returncode, 10)
             self.assertIn("REQUEST_CHANGES", proc.stdout)
-            data = json.load(open(out, encoding="utf-8"))
+            with open(out, encoding="utf-8") as fh:
+                data = json.load(fh)
             self.assertEqual(data["verdict"]["verdict"], "REQUEST_CHANGES")
 
     def test_tool_error_maps_to_1(self):
