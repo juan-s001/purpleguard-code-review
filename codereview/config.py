@@ -242,6 +242,11 @@ def _scalar(value: str):
     value = value.strip()
     if value in ('""', "''"):
         return ""
+    if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1].strip()
+        if not inner:
+            return []
+        return [_scalar(part) for part in inner.split(",")]
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
     if value.lower() in ("true", "yes"):
@@ -265,8 +270,9 @@ def _mini_yaml_load(text: str):
     """Minimal YAML subset parser (stdlib only, PyYAML optional).
 
     Supports nested mappings by indentation, lists of scalars and
-    mappings (``- key: value``), quoted strings, ints/bools. Raises
-    ConfigError on malformed input. If PyYAML is installed, prefer it.
+    mappings (``- key: value``), inline lists, quoted strings, and
+    ints/bools. Raises ConfigError on malformed input. If PyYAML is
+    installed, prefer it.
     """
     try:
         import yaml  # type: ignore
@@ -275,77 +281,10 @@ def _mini_yaml_load(text: str):
         pass
     except Exception as exc:  # PyYAML present but file invalid
         raise ConfigError(f"invalid YAML: {exc}") from exc
-    root: dict = {}
-    # Stack of (indent, container). Container is dict or list.
-    stack: list[tuple[int, object]] = [(-1, root)]
     lines = [ln.rstrip() for ln in text.splitlines()
              if ln.strip() and not ln.lstrip().startswith("#")]
-    for raw in lines:
-        indent = len(raw) - len(raw.lstrip())
-        content = raw.strip()
-        while stack and indent <= stack[-1][0]:
-            stack.pop()
-        if not stack:
-            raise ConfigError(f"invalid YAML indentation: {raw!r}")
-        parent = stack[-1][1]
-        if content.startswith("- "):
-            item_text = content[2:].strip()
-            if not isinstance(parent, list):
-                raise ConfigError(f"list item without list parent: {raw!r}")
-            if ":" in item_text and not item_text.startswith(('"', "'")):
-                key, _, val = item_text.partition(":")
-                item: dict = {key.strip(): _scalar(val) if val.strip() else {}}
-                parent.append(item)
-                stack.append((indent, item))
-            else:
-                parent.append(_scalar(item_text))
-            continue
-        if ":" not in content:
-            raise ConfigError(f"invalid YAML line (expected key: value): {raw!r}")
-        key, _, val = content.partition(":")
-        key = key.strip()
-        val = val.strip()
-        if val == "":
-            # Nested block: dict unless next non-empty line is a list item.
-            container: dict = {}
-            if isinstance(parent, dict):
-                parent[key] = container
-            stack.append((indent, container))
-            # Peek: if the following line is a list item at deeper indent,
-            # convert this dict into a list in the parent.
-            continue
-        if isinstance(parent, dict):
-            parent[key] = _scalar(val)
-    # Second pass: convert empty dicts that precede list items into lists.
-    # (Handled by _fix_lists below, which re-scans with lookahead.)
-    return _fix_lists(text, root)
-
-
-def _fix_lists(text: str, root: dict) -> dict:
-    """Convert dict placeholders that are followed by '- ' items into lists."""
-    lines = [ln.rstrip() for ln in text.splitlines()
-             if ln.strip() and not ln.lstrip().startswith("#")]
-    # Find keys whose block is a list: a key with empty value followed by '- '.
-    list_keys: list[tuple[int, str]] = []
-    for i, raw in enumerate(lines):
-        indent = len(raw) - len(raw.lstrip())
-        content = raw.strip()
-        if content.startswith("- "):
-            continue
-        if ":" in content and content.endswith(":"):
-            for nxt in lines[i + 1:]:
-                nindent = len(nxt) - len(nxt.lstrip())
-                if nindent <= indent:
-                    break
-                if nxt.strip().startswith("- "):
-                    list_keys.append((indent, content[:-1].strip()))
-                    break
-                break
-    if not list_keys:
-        return root
-    # Rebuild using a proper recursive parse with lookahead is overkill;
-    # the common shapes (suppress:/exclude: lists) are handled by
-    # _parse_yaml_with_lists instead — fall back to it.
+    if not lines:
+        return {}
     return _parse_yaml_with_lists(lines)
 
 
@@ -368,10 +307,10 @@ def _parse_yaml_with_lists(lines: list[str]):
             if content.startswith("- "):
                 is_list = True
                 item_text = content[2:].strip()
-                if ":" in item_text:
+                if ":" in item_text and not item_text.startswith(('"', "'")):
                     key, _, val = item_text.partition(":")
-                    sub, nxt = parse_block(i + 1, ind + 1) if False else (None, i + 1)
                     entry: dict = {}
+                    nxt = i + 1
                     if val.strip():
                         entry[key.strip()] = _scalar(val)
                     else:
@@ -401,7 +340,7 @@ def _parse_yaml_with_lists(lines: list[str]):
                 i += 1
                 continue
             if ":" not in content:
-                raise ConfigError(f"invalid YAML line: {raw!r}")
+                raise ConfigError(f"invalid YAML line (expected key: value): {raw!r}")
             key, _, val = content.partition(":")
             key = key.strip()
             val = val.strip()
@@ -411,12 +350,7 @@ def _parse_yaml_with_lists(lines: list[str]):
             else:
                 # Look ahead: list or mapping?
                 nxt = i + 1
-                if nxt < len(lines) and lines[nxt].strip().startswith("- ") \
-                        and (len(lines[nxt]) - len(lines[nxt].lstrip())) > ind:
-                    sub, nxt2 = parse_block(nxt, len(lines[nxt]) - len(lines[nxt].lstrip()))
-                    mapping[key] = sub
-                    i = nxt2
-                elif nxt < len(lines) and (len(lines[nxt]) - len(lines[nxt].lstrip())) > ind:
+                if nxt < len(lines) and (len(lines[nxt]) - len(lines[nxt].lstrip())) > ind:
                     sub, nxt2 = parse_block(nxt, len(lines[nxt]) - len(lines[nxt].lstrip()))
                     mapping[key] = sub
                     i = nxt2
@@ -424,8 +358,12 @@ def _parse_yaml_with_lists(lines: list[str]):
                     mapping[key] = {}
                     i += 1
         return (items if is_list else mapping), i
-    value, _ = parse_block(0, 0)
-    return value if isinstance(value, dict) else {}
+    value, next_idx = parse_block(0, 0)
+    if next_idx < len(lines):
+        raise ConfigError(f"invalid YAML indentation: {lines[next_idx]!r}")
+    if not isinstance(value, dict):
+        raise ConfigError("top-level YAML config must be a mapping")
+    return value
 
 
 def _load_yaml_file(path: str) -> dict:
