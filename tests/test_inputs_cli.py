@@ -52,6 +52,17 @@ class TestCLI(unittest.TestCase):
     def test_list_models_exits_zero(self):
         self.assertEqual(main(["list-models"]), 0)
 
+    def test_self_check_accepts_multiple_targets(self):
+        with tempfile.TemporaryDirectory() as root:
+            p1 = os.path.join(root, "a.py")
+            p2 = os.path.join(root, "b.py")
+            with open(p1, "w") as fh:
+                fh.write("x = 1\n")
+            with open(p2, "w") as fh:
+                fh.write("print('debug leftover')\n")
+            rc = main(["self-check", p1, p2, "--description", "Valid multi-file change description."])
+            self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

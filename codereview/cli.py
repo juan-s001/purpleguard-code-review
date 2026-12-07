@@ -117,7 +117,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("list-models", help="List registered models and whether their API key env var is set.")
     sc = sub.add_parser("self-check", help="FR-14 author self-review: debug leftovers, TODOs without issue, weak description.")
-    sc.add_argument("target", help="File or directory to self-check.")
+    sc.add_argument("targets", nargs="+", metavar="TARGET",
+                    help="File(s), directory, or 'diff' / 'diff:<base>' to self-check.")
     sc.add_argument("--description", help="Change description to check for weakness.")
     g = sub.add_parser("golden", help="Golden test suite (FR-15): run or validate the 26 cases in golden/.")
     gsub = g.add_subparsers(dest="golden_command", required=True)
@@ -252,8 +253,14 @@ def _cmd_review(args: argparse.Namespace) -> int:
 
 
 def _cmd_self_check(args: argparse.Namespace) -> int:
+    files = []
+    seen_paths: set[str] = set()
     try:
-        files = load_target(args.target)
+        for target in args.targets:
+            for cf in load_target(target):
+                if cf.path not in seen_paths:
+                    seen_paths.add(cf.path)
+                    files.append(cf)
     except (FileNotFoundError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
