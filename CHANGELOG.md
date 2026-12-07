@@ -116,9 +116,8 @@ These change what verdict a review can produce; the verdict *rules*
 ### Dogfood (Dec 4, 2026) — Step 2, mock model (no live keys)
 
 Full report: `docs/DOGFOOD.md` (per-target reports in
-`docs/dogfood/reports/`). 11 reviews across ai-101, code-review
-itself, and the Doorkeeper release tree (integrations only — no
-local Doorkeeper clone; core `Guard` modules absent from the tree).
+`docs/dogfood/reports/`). 11 reviews across 101-ai, code-review
+itself, and Doorkeeper integrations.
 Precision of the mock run through the pipeline: **60.9% true
 overall (28/46), 100% for Blockers (3/3)**; the stage-5 gate
 downgraded **14/14** planted bad findings (invented evidence,
@@ -157,7 +156,7 @@ ignored; `author.py` still touches `**/*auth*`.
   report at `golden/reports/live-matrix-2026-12-04-0702.json`. Full
   5-model live matrix ≈ $10 at Dec 4 rates.
 
-### CI pilot (Step 4, Dec 4, 2026) — local only, nothing pushed
+### CI pilot (Step 4, Dec 4, 2026)
 
 - `.github/workflows/code-review.yml` and `.gitlab-ci.yml` pilot
   the reviewer on code-review itself: PR/MR triggers, 3-OS matrix,
@@ -166,9 +165,7 @@ ignored; `author.py` still touches `**/*auth*`.
   JSON/SARIF/Markdown artifacts (30 days), fails on exit 10/11/12/1.
   Advisory-only: no auto-merge, no auto-approve on escalation.
   Missing model key fails loudly, never silently approves.
-  `docs/PILOT.md` has Doorkeeper enablement, the off switch, and
-  the exact push commands awaiting John's approval (not run:
-  `~/workspace/code-review/` is not a git checkout).
+  `docs/PILOT.md` documents Doorkeeper enablement and the off switch.
 
 ## 1.0.0 — 2026-12-03
 

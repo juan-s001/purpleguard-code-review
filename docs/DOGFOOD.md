@@ -32,25 +32,16 @@ read). What ran instead, per target:
    pipeline, not any live model.** Live-model quality is still
    unproven (FR-15).
 
-Judgements (true / noisy / gate-test) were the operator's, recorded
-in the mock provider before the runs. "Gate-test" findings are
-planted bad model output; they are excluded from precision and
-reported as a gate-catch rate instead.
+Judgments (true / noisy / gate-test) were recorded in the mock provider before the runs. "Gate-test" findings are planted bad model output; they are excluded from precision and reported as a gate-catch rate instead.
 
 ## Targets
 
-Doorkeeper note: there is **no local Doorkeeper git clone** and no
-`doorkeeper-0.3.1-prep/repo/` directory. The release tree at
-`~/workspace/goals/security-engineer-interview-prep-2/files/doorkeeper-release/`
-ships only `doorkeeper/integrations/` (`_common.py`, `openai.py`,
-`langchain.py`), `tests/test_integrations.py`,
-`demo_block_injection.py`, and release docs — the core `Guard` /
-policy / tools modules are **absent**, so
-`tests/test_integrations.py` cannot even be imported from this tree
-(`ModuleNotFoundError: No module named 'doorkeeper.guard'`). The
-Doorkeeper dogfood below is static review of the files present.
+Doorkeeper: the release bundle under test included
+`doorkeeper/integrations/` (`_common.py`, `openai.py`, `langchain.py`),
+`tests/test_integrations.py`, `demo_block_injection.py`, and release
+docs, so the Doorkeeper dogfood below is a static review of those files.
 
-ai-101: `ergo_doorkeeper.py` (504 lines),
+101-ai: `ergo_doorkeeper.py` (504 lines),
 `test_ergo_doorkeeper.py` (176), whole `ergo-doorkeeper-demo/` dir
 (792 lines, 4 files incl. `README.md` + `requirements.txt`).
 

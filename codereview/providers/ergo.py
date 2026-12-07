@@ -1,7 +1,7 @@
 """Amazon Ergo on Bedrock — Converse API.
 
-Reuses John's proven harness pattern (see
-ai-101/03-ai-engineering/harness-ergo-bedrock.md):
+Reuses juan's Bedrock harness pattern (see
+101-ai/03-ai-engineering/harness-ergo-bedrock.md):
 - region us-west-2, model id ``global.amazon.ergo-1.0`` (the *profile*
   id — the base ``amazon.ergo-1.0`` cannot be called directly)
 - auth via bearer key env ``AWS_BEARER_TOKEN_BEDROCK`` (boto3 picks it

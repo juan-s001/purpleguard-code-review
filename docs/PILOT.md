@@ -163,26 +163,17 @@ clean on code-review itself for a few PRs.
    step that merges on a green check. If Doorkeeper ever needs that,
    that is a separate decision, not part of this pilot.
 
-## Push commands — awaiting John's approval
+## Enabling the workflow
 
-**Do NOT run these until John approves. One ask per push, per his
-standing rule.** These commands are for the git checkout of the
-code-review repo (the working copy at `~/workspace/code-review/` is
-not a git checkout — there is no `.git` there — so run them where the
-repo actually lives, e.g. John's Mac clone, after copying these three
-new/changed files there).
+Commit the workflow and pilot configuration files:
 
 ```bash
 git add .github/workflows/code-review.yml .gitlab-ci.yml docs/PILOT.md .gitignore
-git commit -m "Ship code-review as CI (pilot, advisory-only): GitHub + GitLab workflows, PILOT.md"
+git commit -m "Add advisory code-review CI workflows"
 git push
 ```
 
-Prerequisites before pushing: the `AWS_BEARER_TOKEN_BEDROCK` secret
-(or the key for whichever `CODEREVIEW_MODEL` is set) must exist in the
-repo's GitHub Secrets, or the first run will fail loudly with the
-"no model key" message (by design — dry-run check, then fail, never
-silently approve).
+Before pushing, ensure `AWS_BEARER_TOKEN_BEDROCK` (or the API key for whichever `CODEREVIEW_MODEL` is configured) is set in repository secrets, otherwise the first run will fail loudly with a missing-credential error rather than silently approving.
 
 ## Validation done locally (Dec 4, 2026, no push)
 

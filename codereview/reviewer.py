@@ -4,7 +4,7 @@ The reviewer builds one senior-level prompt, hands it to *any*
 Provider, and parses/validates the answer. No provider-specific
 logic lives here.
 
-Dimensions, in priority order (John's lane first):
+Dimensions, in priority order (security first):
   1. Security — injection, secrets, authn/authz, memory safety / CWE,
      SSRF, crypto, logging sensitive data
   2. Correctness / logic bugs

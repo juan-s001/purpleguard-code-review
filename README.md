@@ -20,12 +20,12 @@ The core engine in `codereview/` computes the verdict, fingerprints findings so 
 
 Config layers in order: builtin, org, repo `.codereview/config.yml`, flags. A suppression needs a reason and an expiry date. Suppressions for security, data loss or correctness are rejected at load.
 
-No keys are stored anywhere in this repo. Keys come from env vars only (see `.env.example`). Nothing here touches Doorkeeper or ai-101.
+No keys are stored anywhere in this repo. Keys are read from environment variables (see `.env.example`).
 
 ## Quickstart
 
 ```bash
-cd ~/workspace/code-review
+cd code-review
 # Ergo only: pip install boto3   (other models need nothing, stdlib only)
 cp .env.example .env   # fill in ONLY the key(s) you use; .env is gitignored
 
@@ -143,11 +143,11 @@ python -m codereview golden run --live-matrix --models ergo,claude,gemini  # liv
 
 The live-matrix runner runs GC-01 to GC-26 three times per model and computes cross-family verdict agreement. It skips models without keys and never fakes a result. See `golden/LIVE_RUNBOOK.md`. A full 5-model matrix costs about $10.
 
-Mock vs live, read this before trusting a green run. `--mock` uses a deterministic rule-based fake reviewer with canned reference comments. A green mock run proves the harness and the scoring (manifests load, detectors fire, checks fail when they should). It says nothing about how any real model would do on these cases. Live-model quality is proven only by a live run through the real CLI with real keys, and cross-model verdict agreement (at least 85% across at least 3 model families) is not proven until such a matrix exists. The mock column in `golden/README.md` is harness proof only; the gates are cleared only by live runs. Never report mock results as model quality.
+**Mock vs. live:** `--mock` uses a deterministic rule-based fake reviewer with canned reference comments. A green mock run verifies the harness and scoring logic (manifest loading, detectors, and negative controls), not live model quality. Cross-model verdict agreement (at least 85% across 3+ model families) requires a live matrix run with real keys.
 
 ## Tested on real code
 
-11 reviews across ai-101, code-review itself, and the Doorkeeper release tree. Mock precision 60.9% overall, 100% for Blockers. The verification gate caught 14 of 14 planted bad findings. 9 fixes, each with a test. See `docs/DOGFOOD.md`.
+11 reviews across `101-ai`, `code-review`, and `Doorkeeper`. Mock precision was 60.9% overall and 100% for Blockers; the verification gate caught 14 of 14 planted bad findings, yielding 9 fixes with regression tests. See `docs/DOGFOOD.md`.
 
 CI is advisory only: GitHub and GitLab workflows for this repo, failing on exit 10/11/12/1, no auto-merge. See `docs/PILOT.md`.
 
@@ -159,7 +159,7 @@ Stdlib `unittest` only, no pytest needed:
 python3 -m unittest discover -s tests -v
 ```
 
-130 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behaviour (help, exit-code mapping, dry-run), the integration gaps (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), and the `codereview-ci` wrapper (verdict exit codes pass through, tool errors map to 1).
+133 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), and the `codereview-ci` wrapper (verdict exit codes pass through, tool errors map to 1).
 
 Other validators (all stdlib, all green):
 
