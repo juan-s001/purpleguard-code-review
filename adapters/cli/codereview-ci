@@ -100,7 +100,7 @@ PYEOF
 )
 # The heredoc prints the verdict line, then the bare exit code on the last line.
 EXIT_CODE=$(printf '%s\n' "$CODE" | tail -n 1)
-printf '%s\n' "$CODE" | head -n -1
+printf '%s\n' "$CODE" | sed '$d'
 
 if [ -n "$OUT" ]; then
   cp "$TMP_JSON" "$OUT"
