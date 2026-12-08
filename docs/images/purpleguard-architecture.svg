@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="650" viewBox="0 0 960 650" font-family="system-ui, -apple-system, Segoe UI, Roboto, sans-serif">
+  <rect width="960" height="650" fill="#ffffff"/>
+
+  <!-- Header -->
+  <text x="480" y="36" text-anchor="middle" font-size="22" font-weight="700" fill="#111827">purpleguard-code-review: deterministic AppSec + multi-model review</text>
+  <text x="480" y="58" text-anchor="middle" font-size="13.5" fill="#6b7280">Blue team + red team engines unified under one finding model, one baseline, and one CI gate</text>
+
+  <!-- Row 1: Inputs & Config -->
+  <g font-size="12.5" font-weight="600" fill="#1f2937">
+    <rect x="40" y="82" width="275" height="48" rx="8" fill="#f9fafb" stroke="#d1d5db"/>
+    <text x="177" y="103" text-anchor="middle">Source, Diffs, Lockfiles &amp; IaC</text>
+    <text x="177" y="120" text-anchor="middle" font-size="11" font-weight="400" fill="#6b7280">Python, JS/TS, Go, Java, C/C++, TF, K8s, Docker</text>
+
+    <rect x="335" y="82" width="290" height="48" rx="8" fill="#f9fafb" stroke="#d1d5db"/>
+    <text x="480" y="103" text-anchor="middle">Localhost Target &amp; Signed Scope</text>
+    <text x="480" y="120" text-anchor="middle" font-size="11" font-weight="400" fill="#6b7280">purpleguard.toml · HMAC-SHA256 scope.json</text>
+
+    <rect x="645" y="82" width="275" height="48" rx="8" fill="#eef2ff" stroke="#c7d2fe"/>
+    <text x="782" y="103" text-anchor="middle" fill="#3730a3">External SARIF 2.1.0 Import</text>
+    <text x="782" y="120" text-anchor="middle" font-size="11" font-weight="400" fill="#4f46e5">Semgrep · Gitleaks · Checkov · Trivy · CodeQL</text>
+  </g>
+
+  <!-- Arrow down to Engines -->
+  <line x1="480" y1="130" x2="480" y2="156" stroke="#7c3aed" stroke-width="2"/>
+  <polygon points="480,158 472,146 488,146" fill="#7c3aed"/>
+
+  <!-- Row 2: Seven Engines Container -->
+  <rect x="40" y="160" width="880" height="128" rx="10" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1.5"/>
+  <text x="60" y="182" font-size="13" font-weight="700" fill="#5b21b6">PURPLEGUARD ENGINES (6 READY · 1 HONEST STUB)</text>
+
+  <!-- 7 Engine Cards -->
+  <g font-size="12" font-weight="700" fill="#111827">
+    <!-- SAST -->
+    <rect x="56" y="196" width="116" height="78" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="114" y="216" text-anchor="middle" fill="#5b21b6">SAST</text>
+    <text x="114" y="233" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">41 CWE rules</text>
+    <text x="114" y="247" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Bounded taint</text>
+    <text x="114" y="263" text-anchor="middle" font-size="9.5" font-weight="600" fill="#059669">READY</text>
+
+    <!-- Secrets -->
+    <rect x="180" y="196" width="116" height="78" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="238" y="216" text-anchor="middle" fill="#5b21b6">Secrets</text>
+    <text x="238" y="233" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Git history</text>
+    <text x="238" y="247" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Strict redact</text>
+    <text x="238" y="263" text-anchor="middle" font-size="9.5" font-weight="600" fill="#059669">READY</text>
+
+    <!-- IaC -->
+    <rect x="304" y="196" width="116" height="78" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="362" y="216" text-anchor="middle" fill="#5b21b6">IaC</text>
+    <text x="362" y="233" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">TF graph · CFN</text>
+    <text x="362" y="247" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">K8s PSS · Docker</text>
+    <text x="362" y="263" text-anchor="middle" font-size="9.5" font-weight="600" fill="#059669">READY</text>
+
+    <!-- SCA -->
+    <rect x="428" y="196" width="116" height="78" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="486" y="216" text-anchor="middle" fill="#5b21b6">SCA</text>
+    <text x="486" y="233" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Offline OSV</text>
+    <text x="486" y="247" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Reachability·SBOM</text>
+    <text x="486" y="263" text-anchor="middle" font-size="9.5" font-weight="600" fill="#059669">READY</text>
+
+    <!-- DAST -->
+    <rect x="552" y="196" width="116" height="78" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="610" y="216" text-anchor="middle" fill="#5b21b6">DAST</text>
+    <text x="610" y="233" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Localhost safe</text>
+    <text x="610" y="247" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Route discovery</text>
+    <text x="610" y="263" text-anchor="middle" font-size="9.5" font-weight="600" fill="#059669">READY</text>
+
+    <!-- Pentest -->
+    <rect x="676" y="196" width="116" height="78" rx="8" fill="#ffffff" stroke="#a78bfa" stroke-width="1.5"/>
+    <text x="734" y="216" text-anchor="middle" fill="#5b21b6">Pentest</text>
+    <text x="734" y="233" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">Signed scope</text>
+    <text x="734" y="247" text-anchor="middle" font-size="10" font-weight="400" fill="#4b5563">WSTG · Retest</text>
+    <text x="734" y="263" text-anchor="middle" font-size="9.5" font-weight="600" fill="#059669">READY</text>
+
+    <!-- IAST -->
+    <rect x="800" y="196" width="104" height="78" rx="8" fill="#f3f4f6" stroke="#d1d5db" stroke-dasharray="4,3"/>
+    <text x="852" y="216" text-anchor="middle" fill="#6b7280">IAST</text>
+    <text x="852" y="233" text-anchor="middle" font-size="10" font-weight="400" fill="#6b7280">Test-only</text>
+    <text x="852" y="247" text-anchor="middle" font-size="10" font-weight="400" fill="#6b7280">Prod-blocked</text>
+    <text x="852" y="263" text-anchor="middle" font-size="9.5" font-weight="600" fill="#6b7280">P4 STUB</text>
+  </g>
+
+  <!-- Arrow down to Core Pipeline -->
+  <line x1="480" y1="288" x2="480" y2="314" stroke="#7c3aed" stroke-width="2"/>
+  <polygon points="480,316 472,304 488,304" fill="#7c3aed"/>
+
+  <!-- Row 3: Unified Deterministic Core -->
+  <rect x="80" y="318" width="800" height="122" rx="10" fill="#111827"/>
+  <text x="480" y="346" text-anchor="middle" font-size="15" font-weight="700" fill="#ffffff">Unified Deterministic Pipeline &amp; Non-Negotiable Guardrails</text>
+
+  <g font-size="11.5" font-weight="600" fill="#e5e7eb">
+    <rect x="104" y="362" width="170" height="36" rx="6" fill="#1f2937" stroke="#4b5563"/>
+    <text x="189" y="384" text-anchor="middle">Normalize &amp; Redact</text>
+
+    <text x="287" y="384" text-anchor="middle" fill="#a78bfa" font-size="14">→</text>
+
+    <rect x="300" y="362" width="180" height="36" rx="6" fill="#1f2937" stroke="#4b5563"/>
+    <text x="390" y="384" text-anchor="middle">Correlate (CONFIRMED)</text>
+
+    <text x="493" y="384" text-anchor="middle" fill="#a78bfa" font-size="14">→</text>
+
+    <rect x="506" y="362" width="170" height="36" rx="6" fill="#1f2937" stroke="#4b5563"/>
+    <text x="591" y="384" text-anchor="middle">Severity × Confidence</text>
+
+    <text x="689" y="384" text-anchor="middle" fill="#a78bfa" font-size="14">→</text>
+
+    <rect x="702" y="362" width="154" height="36" rx="6" fill="#1f2937" stroke="#4b5563"/>
+    <text x="779" y="384" text-anchor="middle">Baseline &amp; CI Gate</text>
+  </g>
+
+  <text x="480" y="424" text-anchor="middle" font-size="11.5" fill="#c4b5fd">Local-first · No LLM as detector · No auto-fix / auto-bump · DAST miss never deletes SAST · Rotate-first secrets</text>
+
+  <!-- Split arrows down to Outputs and Code-Review Bridge -->
+  <line x1="270" y1="440" x2="270" y2="474" stroke="#6b7280" stroke-width="2"/>
+  <polygon points="270,476 262,464 278,464" fill="#6b7280"/>
+
+  <line x1="690" y1="440" x2="690" y2="474" stroke="#7c3aed" stroke-width="2"/>
+  <polygon points="690,476 682,464 698,464" fill="#7c3aed"/>
+
+  <!-- Row 4 Left: Standalone CLI & CI Outputs -->
+  <rect x="40" y="478" width="430" height="136" rx="10" fill="#f9fafb" stroke="#d1d5db" stroke-width="1.5"/>
+  <text x="255" y="504" text-anchor="middle" font-size="14" font-weight="700" fill="#111827">Standalone PurpleGuard CLI &amp; CI Gate</text>
+  <text x="255" y="528" text-anchor="middle" font-size="12" fill="#4b5563">Terminal · Canonical JSON · SARIF 2.1.0 · Markdown</text>
+  <text x="255" y="548" text-anchor="middle" font-size="12" fill="#4b5563">CycloneDX 1.5 / SPDX 2.3 SBOM · OWASP WSTG Plan &amp; Retest</text>
+  <rect x="92" y="566" width="326" height="30" rx="6" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="255" y="585" text-anchor="middle" font-size="11.5" font-weight="600" fill="#065f46">Exit codes: 0 pass · 1 policy fail · 2 guardrail · 3 error</text>
+
+  <!-- Row 4 Right: code-review Bridge -->
+  <rect x="490" y="478" width="430" height="136" rx="10" fill="#eef2ff" stroke="#a5b4fc" stroke-width="1.5"/>
+  <text x="705" y="504" text-anchor="middle" font-size="14" font-weight="700" fill="#312e81">code-review Integration (purpleguard_bridge.py)</text>
+  <text x="705" y="528" text-anchor="middle" font-size="12" fill="#3730a3">Maps verified D5 (Security) findings into 7-stage PR review</text>
+  <text x="705" y="548" text-anchor="middle" font-size="12" fill="#3730a3">Swappable LLMs (Muse · Gemini · Claude · Ergo · Kimi)</text>
+  <rect x="530" y="566" width="350" height="30" rx="6" fill="#ede9fe" stroke="#c4b5fd"/>
+  <text x="705" y="585" text-anchor="middle" font-size="11.5" font-weight="600" fill="#5b21b6">Deterministic verdict: REQUEST_CHANGES on D5 Blocker/Major</text>
+
+  <!-- Footer -->
+  <text x="480" y="636" text-anchor="middle" font-size="11" fill="#9ca3af">purpleguard-code-review — Zero external dependencies (Python stdlib) · 165/165 tests passing</text>
+</svg>

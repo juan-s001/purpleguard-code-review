@@ -24,6 +24,8 @@ No keys are stored anywhere in this repo. Keys are read from environment variabl
 
 ## Built-in Security Gate (PurpleGuard)
 
+![purpleguard-code-review architecture](docs/images/purpleguard-architecture.svg)
+
 **PurpleGuard** is embedded directly in this repository (`purpleguard/`), providing deterministic, local-first security scanning with zero LLM guesswork and zero cloud upload:
 
 - **SAST (`ready`)**: 41 corpus-verified rules (1.000 precision/recall) across **Python**, **JavaScript/TypeScript**, **Go**, **Java**, and **C/C++**, plus **Phase 1.5 bounded inter-procedural taint analysis** and Semgrep-style declarative `[[sast.custom_rules]]` in `purpleguard.toml`.
