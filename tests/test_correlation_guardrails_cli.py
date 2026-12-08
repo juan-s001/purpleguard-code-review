@@ -167,10 +167,9 @@ class TestGuardrailsAndStubs(unittest.TestCase):
     def test_stubs_report_stub_status_and_never_fake_findings(self) -> None:
         engines = {e.engine_id: e for e in get_all_engines()}
         self.assertEqual(len(engines), 7)
-        for ready_id in ("sast", "secrets", "iac", "sca"):
+        for ready_id in ("sast", "secrets", "iac", "sca", "dast", "pentest"):
             self.assertEqual(engines[ready_id].status, EngineStatus.READY)
-        for stub_id in ("dast", "iast", "pentest"):
-            self.assertEqual(engines[stub_id].status, EngineStatus.STUB)
+        self.assertEqual(engines["iast"].status, EngineStatus.STUB)
 
 
 class TestBaselineAndCLI(unittest.TestCase):

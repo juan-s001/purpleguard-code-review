@@ -136,6 +136,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Generate a local CycloneDX or SPDX SBOM via PurpleGuard SCA.",
     )
     sb.add_argument("sbom_args", nargs=argparse.REMAINDER, help="Arguments forwarded to `purpleguard sbom`.")
+    pt = sub.add_parser(
+        "security-pentest",
+        help="Run PurpleGuard assisted pentest workflow (sign-scope, plan, record, retest).",
+    )
+    pt.add_argument("pt_args", nargs=argparse.REMAINDER, help="Arguments forwarded to `purpleguard pentest`.")
     sub.add_parser("security-engines", help="List all seven PurpleGuard security engines and their status.")
     sc = sub.add_parser("self-check", help="FR-14 author self-review: debug leftovers, TODOs without issue, weak description.")
     sc.add_argument("targets", nargs="+", metavar="TARGET",
@@ -344,6 +349,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "security-sbom":
         from purpleguard.cli import main as pg_main
         return pg_main(["sbom", *args.sbom_args])
+    if args.command == "security-pentest":
+        from purpleguard.cli import main as pg_main
+        return pg_main(["pentest", *args.pt_args])
     if args.command == "security-engines":
         from purpleguard.cli import main as pg_main
         return pg_main(["engines"])

@@ -1,32 +1,9 @@
-"""Honest stubs for planned runtime engines (Phase 3-4): never fake findings, always enforce guardrails."""
+"""Honest stub for Phase 4 runtime engine (IAST): never fakes findings, always enforces guardrails."""
 
 from __future__ import annotations
 
-from purpleguard.guardrails import (
-    validate_dast_target,
-    validate_iast_environment,
-    validate_pentest_scope,
-)
+from purpleguard.guardrails import validate_iast_environment
 from purpleguard.models import EngineResult, EngineStatus, ScanContext, SecurityEngine
-
-
-class DASTEngine(SecurityEngine):
-    engine_id = "dast"
-    status = EngineStatus.STUB
-    description = "Safe, non-destructive runtime probes, localhost-only by default (Phase 3 stub)"
-
-    def run(self, context: ScanContext) -> EngineResult:
-        if context.dast_target_url:
-            validate_dast_target(
-                context.dast_target_url,
-                allow_remote=context.dast_allow_remote,
-            )
-        return EngineResult(
-            engine_id=self.engine_id,
-            status=self.status,
-            findings=[],
-            notes=["DAST engine is a Phase 3 stub; no findings emitted (SAST findings preserved)."],
-        )
 
 
 class IASTEngine(SecurityEngine):
@@ -42,22 +19,4 @@ class IASTEngine(SecurityEngine):
             status=self.status,
             findings=[],
             notes=["IAST engine is a Phase 4 stub; no findings emitted."],
-        )
-
-
-class PentestEngine(SecurityEngine):
-    engine_id = "pentest"
-    status = EngineStatus.STUB
-    description = "Assisted human-in-the-loop pentest with signed scope requirement (Phase 3 stub)"
-
-    def run(self, context: ScanContext) -> EngineResult:
-        validate_pentest_scope(
-            context.pentest_scope_path,
-            key_hex=context.pentest_public_key_hex,
-        )
-        return EngineResult(
-            engine_id=self.engine_id,
-            status=self.status,
-            findings=[],
-            notes=["Pentest scope verified; engine is a Phase 3 stub and emitted no findings."],
         )

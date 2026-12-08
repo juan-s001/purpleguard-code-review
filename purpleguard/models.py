@@ -175,9 +175,11 @@ class ScanContext:
     files: list[Path]
     dast_target_url: str | None = None
     dast_allow_remote: bool = False
+    dast_max_requests: int = 40
     iast_enabled: bool = False
     pentest_scope_path: Path | None = None
     pentest_public_key_hex: str | None = None
+    pentest_ledger_path: Path | None = None
     sca_advisory_db: Path | None = None
     taint_enabled: bool = True
     taint_max_call_depth: int = 4

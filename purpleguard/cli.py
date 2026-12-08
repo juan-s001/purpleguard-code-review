@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
 from pathlib import Path
 import sys
 from typing import Sequence
@@ -10,6 +12,13 @@ from typing import Sequence
 from purpleguard import __version__
 from purpleguard.baseline import apply_baseline, create_baseline, load_baseline
 from purpleguard.discovery import discover_files
+from purpleguard.engines.pentest import (
+    create_signed_scope,
+    generate_engagement_plan,
+    record_manual_finding,
+    render_plan_markdown,
+    run_targeted_retest,
+)
 from purpleguard.engines.registry import get_all_engines, run_scan
 from purpleguard.engines.sca import discover_components, generate_sbom
 from purpleguard.gate import (
@@ -19,7 +28,7 @@ from purpleguard.gate import (
     GatePolicy,
     evaluate_gate,
 )
-from purpleguard.guardrails import GuardrailViolation
+from purpleguard.guardrails import GuardrailViolation, validate_pentest_scope
 from purpleguard.models import Severity
 from purpleguard.reporters import format_json, format_markdown, format_sarif, format_terminal
 
@@ -109,6 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicitly allow non-localhost DAST targets.",
     )
     scan_p.add_argument(
+        "--dast-max-requests",
+        type=int,
+        default=40,
+        help="Maximum non-destructive HTTP probe requests for DAST (default: 40).",
+    )
+    scan_p.add_argument(
         "--iast-test-mode",
         action="store_true",
         default=False,
@@ -116,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan_p.add_argument("--pentest-scope", type=Path, default=None, help="Signed pentest scope JSON file.")
     scan_p.add_argument("--pentest-key", type=str, default=None, help="Hex verification key for pentest scope.")
+    scan_p.add_argument("--pentest-ledger", type=Path, default=None, help="Manual pentest findings ledger JSON.")
 
     # purpleguard baseline create
     base_p = sub.add_parser("baseline", help="Manage unified baselines.")
@@ -136,6 +152,46 @@ def build_parser() -> argparse.ArgumentParser:
         help="SBOM format (default: cyclonedx).",
     )
     sbom_p.add_argument("--output", "-o", type=Path, default=None, help="Write SBOM JSON to file.")
+
+    # purpleguard pentest {sign-scope, plan, record, retest}
+    pt_p = sub.add_parser("pentest", help="Assisted human-in-the-loop pentest workflow (signed scope required).")
+    pt_sub = pt_p.add_subparsers(dest="pentest_cmd", required=True)
+
+    sign_p = pt_sub.add_parser("sign-scope", help="Create an HMAC-SHA256 signed pentest scope file.")
+    sign_p.add_argument("--targets", required=True, help="Comma-separated authorized target origins (e.g. http://127.0.0.1:8080).")
+    sign_p.add_argument("--methods", default="GET,HEAD,OPTIONS", help="Comma-separated allowed HTTP methods.")
+    sign_p.add_argument("--signer", required=True, help="Authorized signer identity (email/name).")
+    sign_p.add_argument("--valid-hours", type=int, default=24, help="Scope validity duration in hours.")
+    sign_p.add_argument("--key", required=True, help="Hex HMAC signing key.")
+    sign_p.add_argument("--output", "-o", type=Path, default=Path("pentest-scope.json"))
+
+    plan_p = pt_sub.add_parser("plan", help="Generate an OWASP WSTG assisted pentest plan.")
+    plan_p.add_argument("target", type=Path, help="Repository path to analyze for attack surface.")
+    plan_p.add_argument("--scope", type=Path, required=True, help="Signed pentest scope JSON.")
+    plan_p.add_argument("--key", type=str, default=None, help="Hex verification key (or $PURPLEGUARD_SCOPE_KEY).")
+    plan_p.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    plan_p.add_argument("--output", "-o", type=Path, default=None)
+
+    rec_p = pt_sub.add_parser("record", help="Record a human-verified manual finding into an engagement ledger.")
+    rec_p.add_argument("--ledger", type=Path, required=True, help="Engagement ledger JSON path.")
+    rec_p.add_argument("--title", required=True)
+    rec_p.add_argument("--cwe", required=True)
+    rec_p.add_argument("--severity", choices=("critical", "high", "medium", "low", "info"), default="high")
+    rec_p.add_argument("--summary", required=True)
+    rec_p.add_argument("--remediation", required=True)
+    rec_p.add_argument("--endpoint", default=None)
+    rec_p.add_argument("--parameter", default=None)
+    rec_p.add_argument("--path", default=None)
+    rec_p.add_argument("--line", type=int, default=None)
+    rec_p.add_argument("--tester", default="operator")
+
+    rt_p = pt_sub.add_parser("retest", help="Safely retest previously reported DAST findings against a signed-scope target.")
+    rt_p.add_argument("--previous-report", type=Path, required=True, help="Previous PurpleGuard JSON report.")
+    rt_p.add_argument("--url", required=True, help="Target URL (must be in signed scope).")
+    rt_p.add_argument("--scope", type=Path, required=True, help="Signed pentest scope JSON.")
+    rt_p.add_argument("--key", type=str, default=None, help="Hex verification key (or $PURPLEGUARD_SCOPE_KEY).")
+    rt_p.add_argument("--allow-remote", action="store_true", default=False)
+    rt_p.add_argument("--output", "-o", type=Path, default=None)
 
     return parser
 
@@ -184,6 +240,80 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(sbom_json)
         return EXIT_PASS
 
+    if args.command == "pentest":
+        try:
+            if args.pentest_cmd == "sign-scope":
+                create_signed_scope(
+                    targets=[t.strip() for t in args.targets.split(",") if t.strip()],
+                    allowed_methods=[m.strip() for m in args.methods.split(",") if m.strip()],
+                    signer=args.signer,
+                    valid_hours=args.valid_hours,
+                    key_hex=args.key,
+                    output_path=args.output,
+                )
+                print(f"Wrote signed pentest scope to {args.output}")
+                return EXIT_PASS
+
+            if args.pentest_cmd == "plan":
+                key = args.key or os.environ.get("PURPLEGUARD_SCOPE_KEY")
+                scope = validate_pentest_scope(args.scope, key_hex=key)
+                files = discover_files(args.target)
+                static_report = run_scan(args.target, selected_engines=["sast", "secrets", "iac", "sca"])
+                plan = generate_engagement_plan(
+                    target=args.target,
+                    files=files,
+                    static_findings=static_report.findings,
+                    scope=scope,
+                )
+                rendered = (
+                    json.dumps(plan, indent=2) + "\n"
+                    if args.format == "json"
+                    else render_plan_markdown(plan)
+                )
+                if args.output is not None:
+                    args.output.parent.mkdir(parents=True, exist_ok=True)
+                    args.output.write_text(rendered, encoding="utf-8")
+                else:
+                    sys.stdout.write(rendered)
+                return EXIT_PASS
+
+            if args.pentest_cmd == "record":
+                entry = record_manual_finding(
+                    ledger_path=args.ledger,
+                    title=args.title,
+                    cwe=args.cwe,
+                    severity=Severity.from_str(args.severity),
+                    summary=args.summary,
+                    remediation=args.remediation,
+                    endpoint=args.endpoint,
+                    parameter=args.parameter,
+                    path=args.path,
+                    start_line=args.line,
+                    tester=args.tester,
+                )
+                print(f"Recorded manual finding {entry['fingerprint']} in {args.ledger}")
+                return EXIT_PASS
+
+            if args.pentest_cmd == "retest":
+                key = args.key or os.environ.get("PURPLEGUARD_SCOPE_KEY") or ""
+                retest = run_targeted_retest(
+                    previous_report_path=args.previous_report,
+                    target_url=args.url,
+                    scope_path=args.scope,
+                    key_hex=key,
+                    allow_remote=args.allow_remote,
+                )
+                rendered = json.dumps(retest, indent=2) + "\n"
+                if args.output is not None:
+                    args.output.parent.mkdir(parents=True, exist_ok=True)
+                    args.output.write_text(rendered, encoding="utf-8")
+                else:
+                    sys.stdout.write(rendered)
+                return EXIT_PASS
+        except GuardrailViolation as exc:
+            print(f"Guardrail violation: {exc}", file=sys.stderr)
+            return EXIT_CONFIG_OR_GUARDRAIL_ERROR
+
     if args.command == "scan":
         if not args.target.exists():
             print(f"Error: target not found: {args.target}", file=sys.stderr)
@@ -196,9 +326,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 exclude_engines=_parse_csv(args.exclude_engines),
                 dast_target_url=args.dast_url,
                 dast_allow_remote=args.dast_allow_remote,
+                dast_max_requests=args.dast_max_requests,
                 iast_enabled=args.iast_test_mode,
                 pentest_scope_path=args.pentest_scope,
                 pentest_key_hex=args.pentest_key,
+                pentest_ledger_path=args.pentest_ledger,
                 config_path=args.config,
                 diff_base=args.diff_base,
                 sca_advisory_db=args.osv_db,
