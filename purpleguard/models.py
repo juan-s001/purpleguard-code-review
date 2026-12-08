@@ -184,6 +184,10 @@ class ScanContext:
     taint_max_nodes: int = 5000
     extra_sql_sinks: set[str] = field(default_factory=set)
     extra_path_sanitizers: set[str] = field(default_factory=set)
+    custom_sast_rules: list[Any] = field(default_factory=list)
+    custom_secret_rules: list[Any] = field(default_factory=list)
+    scan_git_history: bool = False
+    git_max_commits: int = 100
     env: dict[str, str] = field(default_factory=dict)
 
 

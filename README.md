@@ -26,11 +26,11 @@ No keys are stored anywhere in this repo. Keys are read from environment variabl
 
 **PurpleGuard** is embedded directly in this repository (`purpleguard/`), providing deterministic, local-first security scanning with zero LLM guesswork and zero cloud upload:
 
-- **SAST (`ready`)**: 37 corpus-verified rules (1.000 precision/recall) across **Python**, **JavaScript/TypeScript**, **Go**, **Java**, and **C/C++**, plus **Phase 1.5 bounded inter-procedural taint analysis** and `purpleguard.toml` rule configuration.
-- **Secrets (`ready`)**: Provider + high-entropy credential detection with strict redaction everywhere and `rotate-first` guidance.
-- **IaC (`ready`)**: Terraform, Dockerfile, Kubernetes, and CloudFormation misconfiguration checks.
-- **SCA (`ready`)**: Lockfile dependency parsing (`requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock`), offline OSV advisory matching (no auto-bump), and local **CycloneDX 1.5 / SPDX 2.3 SBOM** generation.
-- **Cross-Engine Correlation & Guardrails**: Corroborating findings merge into one `confirmed` finding ranked by `severity × confidence`; unimplemented runtime engines (`dast`, `iast`, `pentest`) are honest stubs that never fake findings and enforce pre-flight guardrails (localhost-only DAST, production-blocking IAST, signed-scope Pentest).
+- **SAST (`ready`)**: 41 corpus-verified rules (1.000 precision/recall) across **Python**, **JavaScript/TypeScript**, **Go**, **Java**, and **C/C++**, plus **Phase 1.5 bounded inter-procedural taint analysis** and Semgrep-style declarative `[[sast.custom_rules]]` in `purpleguard.toml`.
+- **Secrets (`ready`)**: Expanded provider + high-entropy credential detection (AWS, GitHub, Stripe, OpenAI, Anthropic, PyPI, npm, SendGrid, Slack, PEM keys, DB URIs), Gitleaks-style `[[secrets.custom_rules]]`, **Git history scanning (`--git-history`)**, strict redaction everywhere, and `rotate-first` guidance.
+- **IaC (`ready`)**: Terraform (including cross-resource S3 graph checks), Dockerfile, Kubernetes Pod Security Standards & RBAC, and CloudFormation misconfiguration checks.
+- **SCA (`ready`)**: Lockfile dependency parsing (`requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock`), offline OSV advisory matching (no auto-bump), **static import reachability prioritization**, and local **CycloneDX 1.5 / SPDX 2.3 SBOM** generation.
+- **Cross-Engine Correlation, SARIF Import & Guardrails**: Corroborating findings—including external SARIF 2.1.0 imports (`--import-sarif` from Semgrep, Gitleaks, Checkov, or Trivy)—merge into one `confirmed` finding ranked by `severity × confidence`; unimplemented runtime engines (`dast`, `iast`, `pentest`) are honest stubs that never fake findings and enforce pre-flight guardrails (localhost-only DAST, production-blocking IAST, signed-scope Pentest).
 
 ```bash
 # Run deterministic local security scan (no API key required)
@@ -187,7 +187,7 @@ Stdlib `unittest` only, no pytest needed:
 python3 -m unittest discover -s tests -v
 ```
 
-158 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 37 SAST rules in Python/JS/TS/Go/Java/C/C++ and Phase 1.5 bounded inter-procedural taint, `purpleguard.toml` config & `--diff` mode, Secrets redaction, IaC rules, Phase 2 SCA + CycloneDX/SPDX SBOM, cross-engine correlation, guardrails, and bridge integration).
+163 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 41 SAST rules in Python/JS/TS/Go/Java/C/C++ and Phase 1.5 bounded inter-procedural taint, declarative custom rules, `purpleguard.toml` config & `--diff` mode, Secrets git history & redaction, IaC Terraform graph & K8s PSS rules, Phase 2 SCA reachability + CycloneDX/SPDX SBOM, external SARIF import correlation, guardrails, and bridge integration).
 
 Other validators (all stdlib, all green):
 

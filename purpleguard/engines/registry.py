@@ -16,6 +16,7 @@ from purpleguard.engines.secrets import SecretsEngine
 from purpleguard.engines.stubs import DASTEngine, IASTEngine, PentestEngine
 from purpleguard.guardrails import GuardrailViolation
 from purpleguard.models import EngineResult, Finding, ScanContext, SecurityEngine
+from purpleguard.sarif_import import import_sarif_findings
 
 ALL_ENGINES: tuple[type[SecurityEngine], ...] = (
     SASTEngine,
@@ -60,6 +61,9 @@ def run_scan(
     config_path: Path | None = None,
     diff_base: str | None = None,
     sca_advisory_db: Path | None = None,
+    scan_git_history: bool | None = None,
+    git_max_commits: int | None = None,
+    import_sarif_paths: list[Path] | None = None,
     env: dict[str, str] | None = None,
 ) -> ScanReport:
     """Orchestrate selected engines, normalize, correlate, apply config, and rank findings."""
@@ -92,6 +96,14 @@ def run_scan(
         taint_max_nodes=cfg.sast.taint_max_nodes,
         extra_sql_sinks=set(cfg.sast.extra_sql_sinks),
         extra_path_sanitizers=set(cfg.sast.extra_path_sanitizers),
+        custom_sast_rules=list(cfg.sast.custom_rules),
+        custom_secret_rules=list(cfg.secrets.custom_rules),
+        scan_git_history=(
+            scan_git_history if scan_git_history is not None else cfg.secrets.scan_git_history
+        ),
+        git_max_commits=(
+            git_max_commits if git_max_commits is not None else cfg.secrets.git_max_commits
+        ),
         env=dict(env) if env is not None else dict(os.environ),
     )
 
@@ -120,6 +132,9 @@ def run_scan(
         engine_results.append(res)
         raw_findings.extend(res.findings)
         errors.extend(res.errors)
+
+    for sarif_path in import_sarif_paths or []:
+        raw_findings.extend(import_sarif_findings(sarif_path))
 
     correlated = correlate_findings(raw_findings)
     configured = rank_findings(apply_rule_config(correlated, cfg))

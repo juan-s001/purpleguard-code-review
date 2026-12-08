@@ -34,12 +34,13 @@ def _is_dockerfile(path: Path) -> bool:
 class IaCEngine(SecurityEngine):
     engine_id = "iac"
     status = EngineStatus.READY
-    description = "Infrastructure-as-Code scanner (Terraform, Dockerfile, Kubernetes, CloudFormation)"
+    description = "Infrastructure-as-Code scanner (Terraform + graph checks, Dockerfile, Kubernetes PSS, CloudFormation)"
 
     def run(self, context: ScanContext) -> EngineResult:
         findings: list[Finding] = []
         errors: list[str] = []
         root = context.target.resolve()
+        tf_files: list[tuple[Path, str]] = []
 
         for file_path in context.files:
             rel_path = (
@@ -50,11 +51,15 @@ class IaCEngine(SecurityEngine):
             suffix = file_path.suffix.lower()
 
             if suffix == ".tf":
+                tf_files.append((file_path, rel_path))
                 findings.extend(self._scan_terraform(file_path, rel_path, errors))
             elif _is_dockerfile(file_path):
                 findings.extend(self._scan_dockerfile(file_path, rel_path, errors))
             elif suffix in (".yaml", ".yml"):
                 findings.extend(self._scan_yaml(file_path, rel_path, errors))
+
+        if tf_files:
+            findings.extend(self._scan_terraform_graph(tf_files))
 
         return EngineResult(
             engine_id=self.engine_id,
@@ -188,6 +193,76 @@ class IaCEngine(SecurityEngine):
 
         return findings
 
+    def _scan_terraform_graph(self, tf_files: list[tuple[Path, str]]) -> list[Finding]:
+        """Cross-resource Terraform graph checks (e.g., S3 buckets missing public access block or encryption)."""
+        s3_buckets: list[tuple[str, int, str, str]] = []  # (rel_path, lineno, addr, snippet)
+        all_tf_text_parts: list[str] = []
+
+        for path, rel_path in tf_files:
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            all_tf_text_parts.append(text)
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                m = _TF_RESOURCE_RE.match(line)
+                if m and m.group(1) == "aws_s3_bucket":
+                    s3_buckets.append((rel_path, lineno, f"aws_s3_bucket.{m.group(2)}", line.strip()))
+
+        if not s3_buckets:
+            return []
+
+        combined = "\n".join(all_tf_text_parts)
+        findings: list[Finding] = []
+        for rel_path, lineno, addr, snippet in s3_buckets:
+            has_pab = bool(
+                re.search(
+                    r'resource\s+"aws_s3_bucket_public_access_block"[\s\S]*?' + re.escape(addr),
+                    combined,
+                )
+            )
+            if not has_pab:
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.terraform.s3-missing-public-access-block",
+                        title=f"S3 bucket '{addr}' missing aws_s3_bucket_public_access_block",
+                        cwe="CWE-732",
+                        severity=Severity.MEDIUM,
+                        confidence=0.90,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=addr,
+                        summary=f"No companion aws_s3_bucket_public_access_block resource references {addr}.",
+                        snippet=snippet,
+                        remediation=f"Add an aws_s3_bucket_public_access_block referencing {addr}.id with all four block_* flags set to true.",
+                    )
+                )
+
+            has_sse = bool(
+                re.search(
+                    r'resource\s+"aws_s3_bucket_server_side_encryption_configuration"[\s\S]*?'
+                    + re.escape(addr),
+                    combined,
+                )
+            )
+            if not has_sse:
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.terraform.s3-missing-encryption",
+                        title=f"S3 bucket '{addr}' missing server-side encryption configuration",
+                        cwe="CWE-311",
+                        severity=Severity.MEDIUM,
+                        confidence=0.88,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=addr,
+                        summary=f"No companion aws_s3_bucket_server_side_encryption_configuration references {addr}.",
+                        snippet=snippet,
+                        remediation=f"Add an aws_s3_bucket_server_side_encryption_configuration resource for {addr}.",
+                    )
+                )
+        return findings
+
     def _scan_dockerfile(self, path: Path, rel_path: str, errors: list[str]) -> list[Finding]:
         findings: list[Finding] = []
         try:
@@ -209,6 +284,61 @@ class IaCEngine(SecurityEngine):
                 if not has_from:
                     first_from_line = lineno
                 has_from = True
+                img_match = re.match(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)", stripped, re.IGNORECASE)
+                if img_match:
+                    img = img_match.group(1)
+                    if img.lower() != "scratch" and "@sha256:" not in img and (
+                        img.endswith(":latest") or ":" not in img
+                    ):
+                        findings.append(
+                            self._make_finding(
+                                rule_id="iac.dockerfile.latest-tag",
+                                title="Dockerfile base image uses unpinned or :latest tag",
+                                cwe="CWE-829",
+                                severity=Severity.MEDIUM,
+                                confidence=0.88,
+                                rel_path=rel_path,
+                                lineno=lineno,
+                                resource="dockerfile.from",
+                                summary=f"Base image '{img}' is not pinned to a version tag or SHA-256 digest.",
+                                snippet=stripped,
+                                remediation="Pin the base image to an explicit version tag and/or immutable @sha256 digest.",
+                            )
+                        )
+
+            if re.match(r"^\s*ADD\s+https?://", stripped, re.IGNORECASE):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.dockerfile.add-remote-url",
+                        title="Dockerfile ADD fetches remote URL without integrity check",
+                        cwe="CWE-829",
+                        severity=Severity.MEDIUM,
+                        confidence=0.90,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource="dockerfile.add",
+                        summary="ADD with remote URLs skips checksum verification and inflates image layers.",
+                        snippet=stripped,
+                        remediation="Use RUN curl/wget with explicit SHA-256 checksum verification instead of ADD.",
+                    )
+                )
+
+            if re.search(r"\bchmod\s+(?:-R\s+)?0?777\b", stripped):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.dockerfile.chmod-777",
+                        title="World-writable permissions (chmod 777) in Dockerfile",
+                        cwe="CWE-732",
+                        severity=Severity.HIGH,
+                        confidence=0.92,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource="dockerfile.run",
+                        summary="chmod 777 grants read/write/execute permissions to all users.",
+                        snippet=stripped,
+                        remediation="Apply least-privilege permissions (e.g., 755 for executables, 644/600 for data).",
+                    )
+                )
 
             user_match = re.match(r"^\s*USER\s+(\S+)", stripped, re.IGNORECASE)
             if user_match:
@@ -356,6 +486,78 @@ class IaCEngine(SecurityEngine):
                     )
                 )
 
+            if is_k8s and re.match(r"^(?:hostNetwork|hostPID|hostIPC)\s*:\s*true\b", stripped, re.IGNORECASE):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.k8s.host-namespace",
+                        title="Kubernetes workload shares host namespace",
+                        cwe="CWE-250",
+                        severity=Severity.HIGH,
+                        confidence=0.94,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=resource_kind or "k8s.workload",
+                        summary="Sharing hostNetwork/hostPID/hostIPC breaks container isolation.",
+                        snippet=stripped,
+                        remediation="Remove hostNetwork/hostPID/hostIPC or set them to false.",
+                    )
+                )
+
+            if is_k8s and re.match(r"^allowPrivilegeEscalation\s*:\s*true\b", stripped, re.IGNORECASE):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.k8s.privilege-escalation",
+                        title="Kubernetes container allows privilege escalation",
+                        cwe="CWE-269",
+                        severity=Severity.HIGH,
+                        confidence=0.94,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=resource_kind or "k8s.workload",
+                        summary="allowPrivilegeEscalation: true permits setuid/capability escalation.",
+                        snippet=stripped,
+                        remediation="Set securityContext.allowPrivilegeEscalation: false.",
+                    )
+                )
+
+            if is_k8s and re.match(r"^readOnlyRootFilesystem\s*:\s*false\b", stripped, re.IGNORECASE):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.k8s.writable-rootfs",
+                        title="Kubernetes container uses writable root filesystem",
+                        cwe="CWE-732",
+                        severity=Severity.MEDIUM,
+                        confidence=0.90,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=resource_kind or "k8s.workload",
+                        summary="readOnlyRootFilesystem: false allows runtime binary/config tampering.",
+                        snippet=stripped,
+                        remediation="Set securityContext.readOnlyRootFilesystem: true and mount emptyDir for temp paths.",
+                    )
+                )
+
+            if (
+                is_k8s
+                and resource_kind in ("ClusterRoleBinding", "RoleBinding")
+                and re.match(r"^name\s*:\s*cluster-admin\b", stripped)
+            ):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.k8s.cluster-admin-binding",
+                        title="Kubernetes RBAC binds overly privileged cluster-admin role",
+                        cwe="CWE-269",
+                        severity=Severity.CRITICAL,
+                        confidence=0.95,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=resource_kind,
+                        summary="Binding cluster-admin grants unrestricted cluster-wide administrative access.",
+                        snippet=stripped,
+                        remediation="Create a least-privilege Role/ClusterRole scoped to specific resources and verbs.",
+                    )
+                )
+
             if is_cfn and re.match(r"^AccessControl\s*:\s*PublicRead(?:Write)?\b", stripped):
                 findings.append(
                     self._make_finding(
@@ -370,6 +572,57 @@ class IaCEngine(SecurityEngine):
                         summary="S3 bucket AccessControl allows public read/write access.",
                         snippet=stripped,
                         remediation="Set AccessControl: Private and configure PublicAccessBlockConfiguration.",
+                    )
+                )
+
+            if is_cfn and re.match(r"^CidrIp\s*:\s*['\"]?0\.0\.0\.0/0['\"]?\b", stripped):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.cfn.open-cidr-ingress",
+                        title="CloudFormation SecurityGroup allows 0.0.0.0/0 ingress",
+                        cwe="CWE-284",
+                        severity=Severity.HIGH,
+                        confidence=0.90,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource="AWS::EC2::SecurityGroup",
+                        summary="Security group ingress rule allows traffic from any IPv4 address.",
+                        snippet=stripped,
+                        remediation="Restrict CidrIp to specific trusted CIDRs or security group references.",
+                    )
+                )
+
+            if is_cfn and re.match(r"^(?:Storage)?Encrypted\s*:\s*false\b", stripped, re.IGNORECASE):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.cfn.unencrypted-storage",
+                        title="CloudFormation storage encryption explicitly disabled",
+                        cwe="CWE-311",
+                        severity=Severity.MEDIUM,
+                        confidence=0.92,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource="AWS::Storage",
+                        summary="Storage resource explicitly disables encryption at rest.",
+                        snippet=stripped,
+                        remediation="Set StorageEncrypted: true / Encrypted: true with a KMS key.",
+                    )
+                )
+
+            if is_cfn and re.match(r"^Action\s*:\s*['\"]?\*['\"]?\s*$", stripped):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.cfn.wildcard-iam",
+                        title="CloudFormation IAM policy grants wildcard Action '*'",
+                        cwe="CWE-269",
+                        severity=Severity.HIGH,
+                        confidence=0.90,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource="AWS::IAM::Policy",
+                        summary="Wildcard IAM Action '*' violates least privilege.",
+                        snippet=stripped,
+                        remediation="Replace '*' with the specific IAM actions required by the workload.",
                     )
                 )
 

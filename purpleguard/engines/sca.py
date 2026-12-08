@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -462,22 +463,124 @@ def generate_sbom(
     return json.dumps(bom, indent=2) + "\n"
 
 
+_PYPI_IMPORT_ALIASES: dict[str, set[str]] = {
+    "pyyaml": {"yaml"},
+    "pillow": {"pil"},
+    "scikit-learn": {"sklearn"},
+    "beautifulsoup4": {"bs4"},
+    "python-dateutil": {"dateutil"},
+    "pyjwt": {"jwt"},
+    "python-dotenv": {"dotenv"},
+}
+
+
+def _import_aliases_for(ecosystem: str, pkg_name: str) -> set[str]:
+    norm = pkg_name.lower()
+    aliases = {norm, norm.replace("-", "_")}
+    if ecosystem.lower() == "pypi":
+        aliases |= _PYPI_IMPORT_ALIASES.get(norm, set())
+    return aliases
+
+
+def discover_imported_packages(target: Path, files: list[Path]) -> dict[tuple[str, str], str]:
+    """Scan source files for imported packages to support static SCA reachability.
+
+    Returns a mapping of (ecosystem_lower, normalized_import_name) -> first_importing_rel_path.
+    """
+    root = target.resolve()
+    imported: dict[tuple[str, str], str] = {}
+
+    js_import_re = re.compile(r"""(?:from\s+["']([^"'./][^"']*)["']|require\s*\(\s*["']([^"'./][^"']*)["']\s*\))""")
+    go_import_re = re.compile(r"""^\s*(?:[a-zA-Z_]\w*\s+)?"([a-zA-Z0-9.\-_]+/[a-zA-Z0-9.\-_/]+)"$""")
+    rust_use_re = re.compile(r"""^\s*(?:pub\s+)?use\s+([a-zA-Z_][a-zA-Z0-9_]*)::""")
+
+    for file_path in files:
+        suffix = file_path.suffix.lower()
+        rel_path = (
+            file_path.name
+            if root.is_file()
+            else file_path.resolve().relative_to(root).as_posix()
+        )
+        try:
+            text = file_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+
+        if suffix == ".py":
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0].lower()
+                        imported.setdefault(("pypi", top), rel_path)
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".")[0].lower()
+                    imported.setdefault(("pypi", top), rel_path)
+
+        elif suffix in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"):
+            for m in js_import_re.finditer(text):
+                spec = m.group(1) or m.group(2) or ""
+                if not spec:
+                    continue
+                pkg = "/".join(spec.split("/")[:2]) if spec.startswith("@") else spec.split("/")[0]
+                imported.setdefault(("npm", pkg.lower()), rel_path)
+
+        elif suffix == ".go":
+            for line in text.splitlines():
+                m = go_import_re.match(line)
+                if m:
+                    mod = m.group(1).lower()
+                    imported.setdefault(("go", mod), rel_path)
+                    # Also index 3-segment module root (e.g., golang.org/x/net)
+                    parts = mod.split("/")
+                    if len(parts) >= 3:
+                        imported.setdefault(("go", "/".join(parts[:3])), rel_path)
+
+        elif suffix == ".rs":
+            for line in text.splitlines():
+                m = rust_use_re.match(line)
+                if m:
+                    crate = m.group(1).lower()
+                    imported.setdefault(("crates.io", crate), rel_path)
+
+    return imported
+
+
 class SCAEngine(SecurityEngine):
     engine_id = "sca"
     status = EngineStatus.READY
-    description = "Software Composition Analysis, offline OSV advisory matching & CycloneDX/SPDX SBOM"
+    description = "Software Composition Analysis (offline OSV, static reachability & CycloneDX/SPDX SBOM)"
 
     def run(self, context: ScanContext) -> EngineResult:
         components = discover_components(context.target, context.files)
         advisories = load_local_advisories(context.sca_advisory_db)
+        imported = discover_imported_packages(context.target, context.files)
 
         by_pkg: dict[tuple[str, str], list[Advisory]] = {}
         for adv in advisories:
             by_pkg.setdefault((adv.ecosystem.lower(), adv.package.lower()), []).append(adv)
 
         findings: list[Finding] = []
+        reachable_count = 0
         for comp in components:
-            matches = by_pkg.get((comp.ecosystem.lower(), comp.name.lower()), [])
+            eco_lower = comp.ecosystem.lower()
+            matches = by_pkg.get((eco_lower, comp.name.lower()), [])
+            if not matches:
+                continue
+
+            # Determine static reachability via source imports
+            importing_file: str | None = None
+            for alias in _import_aliases_for(comp.ecosystem, comp.name):
+                if (eco_lower, alias) in imported:
+                    importing_file = imported[(eco_lower, alias)]
+                    break
+            is_reachable = importing_file is not None
+            if is_reachable:
+                reachable_count += 1
+
             for adv in matches:
                 if not _is_version_affected(comp.version, adv.introduced, adv.fixed):
                     continue
@@ -487,6 +590,12 @@ class SCAEngine(SecurityEngine):
                     if adv.fixed
                     else f"No fixed version listed for {comp.name}@{comp.version}; review advisory {adv.advisory_id} and mitigate or replace."
                 )
+                reach_tag = (
+                    f"[REACHABLE in {importing_file}]"
+                    if is_reachable
+                    else "[LOCKFILE-ONLY / reachability unverified]"
+                )
+                confidence = 0.98 if is_reachable else 0.72
                 fp = compute_fingerprint(rule_id, comp.manifest_path, comp.purl)
                 findings.append(
                     Finding(
@@ -495,18 +604,19 @@ class SCAEngine(SecurityEngine):
                         cwe=list(adv.cwe),
                         engines=["sca"],
                         severity=adv.severity,
-                        confidence=0.95,
+                        confidence=confidence,
                         location=Location(
                             kind="dependency",
                             path=comp.manifest_path,
                             start_line=comp.line,
                             end_line=comp.line,
+                            symbol="reachable" if is_reachable else "lockfile-only",
                             resource=comp.purl,
                         ),
                         evidence=[
                             Evidence(
                                 engine="sca",
-                                summary=adv.summary,
+                                summary=f"{reach_tag} {adv.summary}",
                                 snippet=f"{comp.name}=={comp.version} ({comp.purl})",
                             )
                         ],
@@ -519,5 +629,7 @@ class SCAEngine(SecurityEngine):
             engine_id=self.engine_id,
             status=self.status,
             findings=findings,
-            notes=[f"Analyzed {len(components)} dependency component(s) offline."],
+            notes=[
+                f"Analyzed {len(components)} dependency component(s) offline ({reachable_count} reachable via imports)."
+            ],
         )

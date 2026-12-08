@@ -235,6 +235,30 @@ _JS_TS_RULES: tuple[_LineRule, ...] = (
         summary="Dynamic URL passed to outbound HTTP request.",
         remediation="Validate URLs against an explicit host/scheme allowlist and block private IP ranges.",
     ),
+    _LineRule(
+        rule_id="sast.js.cwe-347.jwt-no-verify",
+        title="JWT decoded without signature verification or 'none' algorithm (JS/TS)",
+        cwe="CWE-347",
+        severity=Severity.CRITICAL,
+        confidence=0.92,
+        pattern=re.compile(
+            r"""(?:\bjwt\.decode\s*\(|algorithms\s*:\s*\[\s*["']none["']\s*\])""",
+            re.IGNORECASE,
+        ),
+        exclude_file_pattern=re.compile(r"\bjwt\.verify\s*\("),
+        summary="jwt.decode() does not verify signatures; 'none' algorithm permits forged JWTs.",
+        remediation="Use jwt.verify() with an explicit strong algorithm allowlist (e.g., ['RS256']).",
+    ),
+    _LineRule(
+        rule_id="sast.js.cwe-1321.prototype-pollution",
+        title="Potential Prototype Pollution via __proto__/prototype key access (JS/TS)",
+        cwe="CWE-1321",
+        severity=Severity.HIGH,
+        confidence=0.86,
+        pattern=re.compile(r"""(?:\["__proto__"\]|\['__proto__'\]|\.__proto__\s*=|constructor\.prototype\s*\[)"""),
+        summary="Direct assignment to __proto__ or constructor.prototype enables prototype pollution.",
+        remediation="Reject '__proto__', 'constructor', and 'prototype' keys or use Object.create(null) / Map.",
+    ),
 )
 
 # ---------------------------------------------------------------------------

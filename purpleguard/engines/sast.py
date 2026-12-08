@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+import re
 
 from purpleguard.engines.sast_multilang import scan_multilang_file
 from purpleguard.engines.taint import analyze_interprocedural_taint
@@ -549,6 +550,53 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Set debug=False in production and run behind a production WSGI/ASGI server.",
                 )
 
+        # Rule 13: CWE-22 ZipSlip via tarfile/zipfile extractall without filter
+        if attr_name == "extractall":
+            filter_kw = _kwarg_value(node, "filter")
+            members_kw = _kwarg_value(node, "members")
+            if filter_kw is None and members_kw is None:
+                self._add(
+                    rule_id="sast.cwe-022.zipslip",
+                    title="Unsafe archive extraction (ZipSlip) via extractall()",
+                    cwe="CWE-22",
+                    severity=Severity.HIGH,
+                    confidence=0.88,
+                    node=node,
+                    summary="extractall() without a safe filter/member validation allows path traversal outside target directory.",
+                    remediation="Pass filter='data' (Python 3.12+ tarfile) or validate every archive member's resolved path before extraction.",
+                )
+
+        # Rule 14: CWE-347 JWT signature verification disabled
+        if resolved in ("jwt.decode", "jose.jwt.decode") or (attr_name == "decode" and "jwt" in resolved.lower()):
+            verify_kw = _kwarg_value(node, "verify")
+            options_kw = _kwarg_value(node, "options")
+            algs_kw = _kwarg_value(node, "algorithms")
+            disabled_verify = _is_const_bool(verify_kw, False)
+            if isinstance(options_kw, ast.Dict):
+                for k, v in zip(options_kw.keys, options_kw.values):
+                    if (
+                        isinstance(k, ast.Constant)
+                        and k.value == "verify_signature"
+                        and _is_const_bool(v, False)
+                    ):
+                        disabled_verify = True
+            has_none_alg = False
+            if isinstance(algs_kw, (ast.List, ast.Tuple)):
+                for elt in algs_kw.elts:
+                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.lower() == "none":
+                        has_none_alg = True
+            if disabled_verify or has_none_alg:
+                self._add(
+                    rule_id="sast.cwe-347.jwt-no-verify",
+                    title="JWT signature verification disabled or 'none' algorithm permitted",
+                    cwe="CWE-347",
+                    severity=Severity.CRITICAL,
+                    confidence=0.95,
+                    node=node,
+                    summary="JWT token decoded without signature verification allows forged authentication tokens.",
+                    remediation="Always verify JWT signatures using an explicit strong algorithm allowlist (e.g., HS256, RS256).",
+                )
+
         self.generic_visit(node)
 
 
@@ -606,9 +654,81 @@ class SASTEngine(SecurityEngine):
             )
             findings.extend(taint_findings)
 
+        if context.custom_sast_rules:
+            findings.extend(self._run_custom_rules(context, root, errors))
+
         return EngineResult(
             engine_id=self.engine_id,
             status=self.status,
             findings=findings,
             errors=errors,
         )
+
+    def _run_custom_rules(
+        self, context: ScanContext, root: Path, errors: list[str]
+    ) -> list[Finding]:
+        out: list[Finding] = []
+        compiled: list[tuple[object, re.Pattern[str], re.Pattern[str] | None]] = []
+        for rule in context.custom_sast_rules:
+            try:
+                pat = re.compile(rule.pattern)
+                excl = re.compile(rule.exclude_pattern) if rule.exclude_pattern else None
+                compiled.append((rule, pat, excl))
+            except re.error as exc:
+                errors.append(f"Invalid regex in custom SAST rule '{rule.rule_id}': {exc}")
+
+        if not compiled:
+            return out
+
+        for file_path in context.files:
+            ext = file_path.suffix.lower().lstrip(".")
+            rel_path = (
+                file_path.name
+                if root.is_file()
+                else file_path.resolve().relative_to(root).as_posix()
+            )
+            try:
+                lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            except OSError:
+                continue
+
+            for rule, pat, excl in compiled:
+                if rule.languages and ext not in rule.languages:  # type: ignore[attr-defined]
+                    continue
+                for lineno, line in enumerate(lines, start=1):
+                    code = line.strip()
+                    if not code:
+                        continue
+                    if excl and excl.search(code):
+                        continue
+                    if pat.search(code):
+                        fp = compute_fingerprint(rule.rule_id, rel_path, code)  # type: ignore[attr-defined]
+                        out.append(
+                            Finding(
+                                rule_id=rule.rule_id,  # type: ignore[attr-defined]
+                                title=rule.title,  # type: ignore[attr-defined]
+                                cwe=[rule.cwe],  # type: ignore[attr-defined]
+                                engines=["sast"],
+                                severity=rule.severity,  # type: ignore[attr-defined]
+                                confidence=rule.confidence,  # type: ignore[attr-defined]
+                                location=Location(
+                                    kind="source",
+                                    path=rel_path,
+                                    start_line=lineno,
+                                    end_line=lineno,
+                                ),
+                                evidence=[
+                                    Evidence(
+                                        engine="sast",
+                                        summary=rule.summary,  # type: ignore[attr-defined]
+                                        snippet=code,
+                                    )
+                                ],
+                                remediation=Remediation(
+                                    summary=rule.remediation,  # type: ignore[attr-defined]
+                                    rotate_first=False,
+                                ),
+                                fingerprint=fp,
+                            )
+                        )
+        return out

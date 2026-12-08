@@ -1,10 +1,12 @@
-"""Secrets Engine — high-signal secret detection with strict redaction and rotate-first guidance."""
+"""Secrets Engine — provider & high-entropy detection, custom rules, git history scanning, strict redaction."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+from pathlib import Path
 import re
+import subprocess
 
 from purpleguard.guardrails import hash_secret_fingerprint, redact_secret, scrub_text
 from purpleguard.models import (
@@ -72,6 +74,46 @@ _RULES: tuple[_SecretRule, ...] = (
         group_index=1,
     ),
     _SecretRule(
+        rule_id="secrets.openai-api-key",
+        title="Hardcoded OpenAI API Key",
+        severity=Severity.CRITICAL,
+        confidence=0.95,
+        pattern=re.compile(r"\b(sk-proj-[A-Za-z0-9_\-]{32,}|sk-[A-Za-z0-9]{48})\b"),
+        group_index=1,
+    ),
+    _SecretRule(
+        rule_id="secrets.anthropic-api-key",
+        title="Hardcoded Anthropic API Key",
+        severity=Severity.CRITICAL,
+        confidence=0.96,
+        pattern=re.compile(r"\b(sk-ant-api\d{2}-[A-Za-z0-9_\-]{32,})\b"),
+        group_index=1,
+    ),
+    _SecretRule(
+        rule_id="secrets.pypi-token",
+        title="Hardcoded PyPI API Token",
+        severity=Severity.CRITICAL,
+        confidence=0.96,
+        pattern=re.compile(r"\b(pypi-[A-Za-z0-9_\-]{50,})\b"),
+        group_index=1,
+    ),
+    _SecretRule(
+        rule_id="secrets.npm-token",
+        title="Hardcoded npm Access Token",
+        severity=Severity.CRITICAL,
+        confidence=0.96,
+        pattern=re.compile(r"\b(npm_[A-Za-z0-9]{36})\b"),
+        group_index=1,
+    ),
+    _SecretRule(
+        rule_id="secrets.sendgrid-api-key",
+        title="Hardcoded SendGrid API Key",
+        severity=Severity.HIGH,
+        confidence=0.95,
+        pattern=re.compile(r"\b(SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43})\b"),
+        group_index=1,
+    ),
+    _SecretRule(
         rule_id="secrets.slack-token",
         title="Hardcoded Slack API Token",
         severity=Severity.HIGH,
@@ -86,6 +128,17 @@ _RULES: tuple[_SecretRule, ...] = (
         confidence=0.98,
         pattern=re.compile(r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----)"),
         group_index=1,
+    ),
+    _SecretRule(
+        rule_id="secrets.db-connection-uri",
+        title="Database Connection URI with Embedded Password",
+        severity=Severity.HIGH,
+        confidence=0.92,
+        pattern=re.compile(
+            r"""(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis)://[^:\s/"']+:([^@\s/"']{8,})@"""
+        ),
+        group_index=1,
+        min_entropy=2.5,
     ),
     _SecretRule(
         rule_id="secrets.generic-assignment",
@@ -126,12 +179,153 @@ def _is_placeholder(value: str) -> bool:
 class SecretsEngine(SecurityEngine):
     engine_id = "secrets"
     status = EngineStatus.READY
-    description = "Secret & credential scanner with strict redaction and rotate-first remediation"
+    description = "Secret & credential scanner (providers, custom rules, git history, strict redaction)"
+
+    def _compile_rules(self, context: ScanContext, errors: list[str]) -> list[_SecretRule]:
+        rules = list(_RULES)
+        for custom in context.custom_secret_rules:
+            try:
+                pat = re.compile(custom.pattern)
+            except re.error as exc:
+                errors.append(f"Invalid regex in custom secret rule '{custom.rule_id}': {exc}")
+                continue
+            group_idx = 1 if pat.groups >= 1 else 0
+            rules.insert(
+                0,
+                _SecretRule(
+                    rule_id=custom.rule_id,
+                    title=custom.title,
+                    severity=custom.severity,
+                    confidence=custom.confidence,
+                    pattern=pat,
+                    group_index=group_idx,
+                    min_entropy=custom.min_entropy,
+                ),
+            )
+        return rules
+
+    def _scan_line(
+        self,
+        *,
+        line: str,
+        lineno: int,
+        rel_path: str,
+        rules: list[_SecretRule],
+        commit_sha: str | None = None,
+    ) -> list[Finding]:
+        if "purpleguard:ignore-secret" in line:
+            return []
+
+        findings: list[Finding] = []
+        matched_specific = False
+        for rule in rules:
+            if rule.rule_id == "secrets.generic-assignment" and matched_specific:
+                continue
+
+            for match in rule.pattern.finditer(line):
+                raw_secret = match.group(rule.group_index)
+                if raw_secret is None and match.lastindex and match.lastindex >= 2:
+                    raw_secret = match.group(2)
+                if not raw_secret or _is_placeholder(raw_secret):
+                    continue
+                if rule.min_entropy > 0.0 and shannon_entropy(raw_secret) < rule.min_entropy:
+                    continue
+
+                if rule.rule_id != "secrets.generic-assignment":
+                    matched_specific = True
+
+                redacted = redact_secret(raw_secret)
+                redacted_snippet = scrub_text(line.strip(), [raw_secret])
+                fp_scope = f"{rel_path}@{commit_sha}" if commit_sha else rel_path
+                fp = hash_secret_fingerprint(rule.rule_id, fp_scope, raw_secret)
+                commit_note = f" in git commit {commit_sha}" if commit_sha else ""
+
+                findings.append(
+                    Finding(
+                        rule_id=rule.rule_id,
+                        title=rule.title + (f" (git history {commit_sha})" if commit_sha else ""),
+                        cwe=["CWE-798"],
+                        engines=["secrets"],
+                        severity=rule.severity,
+                        confidence=rule.confidence,
+                        location=Location(
+                            kind="source",
+                            path=rel_path,
+                            start_line=lineno,
+                            end_line=lineno,
+                            resource=f"commit:{commit_sha}" if commit_sha else None,
+                        ),
+                        evidence=[
+                            Evidence(
+                                engine="secrets",
+                                summary=f"Detected potential credential ({redacted}){commit_note}; raw value redacted.",
+                                snippet=redacted_snippet,
+                            )
+                        ],
+                        remediation=Remediation(
+                            summary=(
+                                "Rotate and revoke this credential immediately before removing it "
+                                "from code/history, then load it from a secrets manager or environment variable."
+                            ),
+                            rotate_first=True,
+                        ),
+                        fingerprint=fp,
+                    )
+                )
+        return findings
+
+    def _scan_git_history(
+        self,
+        root: Path,
+        rules: list[_SecretRule],
+        max_commits: int,
+        errors: list[str],
+    ) -> list[Finding]:
+        repo_dir = root.parent if root.is_file() else root
+        proc = subprocess.run(
+            ["git", "-C", str(repo_dir), "log", "-p", "--no-color", "-n", str(max_commits)],
+            capture_output=True,
+            text=True,
+            errors="ignore",
+            check=False,
+        )
+        if proc.returncode != 0:
+            errors.append(f"git history scan skipped: {proc.stderr.strip() or 'not a git repository'}")
+            return []
+
+        findings: list[Finding] = []
+        current_commit: str | None = None
+        current_file = "<git-history>"
+        current_line = 0
+        hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)")
+
+        for raw_line in proc.stdout.splitlines():
+            if raw_line.startswith("commit "):
+                current_commit = raw_line.split()[1][:10]
+            elif raw_line.startswith("+++ b/"):
+                current_file = raw_line[6:].strip()
+            elif raw_line.startswith("@@ "):
+                m = hunk_re.match(raw_line)
+                current_line = int(m.group(1)) - 1 if m else 0
+            elif raw_line.startswith("+") and not raw_line.startswith("+++"):
+                current_line += 1
+                added_content = raw_line[1:]
+                findings.extend(
+                    self._scan_line(
+                        line=added_content,
+                        lineno=max(1, current_line),
+                        rel_path=current_file,
+                        rules=rules,
+                        commit_sha=current_commit,
+                    )
+                )
+        return findings
 
     def run(self, context: ScanContext) -> EngineResult:
         findings: list[Finding] = []
         errors: list[str] = []
         root = context.target.resolve()
+        rules = self._compile_rules(context, errors)
 
         for file_path in context.files:
             rel_path = (
@@ -146,62 +340,14 @@ class SecretsEngine(SecurityEngine):
                 continue
 
             for lineno, line in enumerate(content.splitlines(), start=1):
-                if "purpleguard:ignore-secret" in line:
-                    continue
+                findings.extend(
+                    self._scan_line(line=line, lineno=lineno, rel_path=rel_path, rules=rules)
+                )
 
-                matched_specific = False
-                for rule in _RULES:
-                    # Avoid double-reporting generic assignment on the same line as a specific provider rule
-                    if rule.rule_id == "secrets.generic-assignment" and matched_specific:
-                        continue
-
-                    for match in rule.pattern.finditer(line):
-                        raw_secret = match.group(rule.group_index)
-                        if raw_secret is None and match.lastindex and match.lastindex >= 2:
-                            raw_secret = match.group(2)
-                        if not raw_secret or _is_placeholder(raw_secret):
-                            continue
-                        if rule.min_entropy > 0.0 and shannon_entropy(raw_secret) < rule.min_entropy:
-                            continue
-
-                        if rule.rule_id != "secrets.generic-assignment":
-                            matched_specific = True
-
-                        redacted = redact_secret(raw_secret)
-                        redacted_snippet = scrub_text(line.strip(), [raw_secret])
-                        fp = hash_secret_fingerprint(rule.rule_id, rel_path, raw_secret)
-
-                        findings.append(
-                            Finding(
-                                rule_id=rule.rule_id,
-                                title=rule.title,
-                                cwe=["CWE-798"],
-                                engines=["secrets"],
-                                severity=rule.severity,
-                                confidence=rule.confidence,
-                                location=Location(
-                                    kind="source",
-                                    path=rel_path,
-                                    start_line=lineno,
-                                    end_line=lineno,
-                                ),
-                                evidence=[
-                                    Evidence(
-                                        engine="secrets",
-                                        summary=f"Detected potential credential ({redacted}); raw value redacted.",
-                                        snippet=redacted_snippet,
-                                    )
-                                ],
-                                remediation=Remediation(
-                                    summary=(
-                                        "Rotate and revoke this credential immediately before removing it "
-                                        "from code/history, then load it from a secrets manager or environment variable."
-                                    ),
-                                    rotate_first=True,
-                                ),
-                                fingerprint=fp,
-                            )
-                        )
+        if context.scan_git_history:
+            findings.extend(
+                self._scan_git_history(root, rules, context.git_max_commits, errors)
+            )
 
         return EngineResult(
             engine_id=self.engine_id,

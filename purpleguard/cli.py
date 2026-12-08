@@ -71,6 +71,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to local OSV advisory JSON file or directory for offline SCA.",
     )
     scan_p.add_argument(
+        "--git-history",
+        action="store_true",
+        default=None,
+        help="Scan git commit history for deleted/historical leaked secrets.",
+    )
+    scan_p.add_argument(
+        "--git-max-commits",
+        type=int,
+        default=None,
+        help="Maximum number of recent commits to scan with --git-history (default: 100).",
+    )
+    scan_p.add_argument(
+        "--import-sarif",
+        action="append",
+        type=Path,
+        default=[],
+        help="Import external SARIF 2.1.0 report(s) (Semgrep, Gitleaks, Checkov, Trivy) into correlation & gate.",
+    )
+    scan_p.add_argument(
         "--fail-on",
         choices=("critical", "high", "medium", "low", "info"),
         default=None,
@@ -183,6 +202,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 config_path=args.config,
                 diff_base=args.diff_base,
                 sca_advisory_db=args.osv_db,
+                scan_git_history=args.git_history,
+                git_max_commits=args.git_max_commits,
+                import_sarif_paths=args.import_sarif,
             )
         except GuardrailViolation as exc:
             print(f"Guardrail violation: {exc}", file=sys.stderr)

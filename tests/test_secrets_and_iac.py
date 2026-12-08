@@ -100,6 +100,8 @@ class TestIaCEngine(unittest.TestCase):
                     "iac.terraform.public-s3-acl",
                     "iac.terraform.unencrypted-storage",
                     "iac.terraform.open-cidr-ingress",
+                    "iac.terraform.s3-missing-public-access-block",
+                    "iac.terraform.s3-missing-encryption",
                 },
             )
             s3 = next(f for f in res.findings if f.rule_id == "iac.terraform.public-s3-acl")
