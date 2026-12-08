@@ -129,6 +129,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Explicit test-mode opt-in for IAST (still blocked in production).",
     )
+    scan_p.add_argument(
+        "--iast-observations",
+        type=Path,
+        default=None,
+        help="Path to IAST runtime observations JSON (default: <target>/.purpleguard-iast.json).",
+    )
     scan_p.add_argument("--pentest-scope", type=Path, default=None, help="Signed pentest scope JSON file.")
     scan_p.add_argument("--pentest-key", type=str, default=None, help="Hex verification key for pentest scope.")
     scan_p.add_argument("--pentest-ledger", type=Path, default=None, help="Manual pentest findings ledger JSON.")
@@ -328,6 +334,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dast_allow_remote=args.dast_allow_remote,
                 dast_max_requests=args.dast_max_requests,
                 iast_enabled=args.iast_test_mode,
+                iast_observations_path=args.iast_observations,
                 pentest_scope_path=args.pentest_scope,
                 pentest_key_hex=args.pentest_key,
                 pentest_ledger_path=args.pentest_ledger,

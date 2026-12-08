@@ -34,7 +34,8 @@ No keys are stored anywhere in this repo. Keys are read from environment variabl
 - **SCA (`ready`)**: Lockfile dependency parsing (`requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock`), offline OSV advisory matching (no auto-bump), **static import reachability prioritization**, and local **CycloneDX 1.5 / SPDX 2.3 SBOM** generation.
 - **DAST (`ready`)**: Safe, non-destructive runtime probes (security headers, cookie flags, CORS, `.env`/`.git/HEAD` exposures, `TRACE`, GraphQL introspection, PII/stack-trace leakage, benign canary reflection) + code-to-API route discovery; **localhost-only by default** with request budgets, and a DAST miss never deletes a SAST finding.
 - **Pentest (`ready`)**: Assisted human-in-the-loop workflow requiring an **HMAC-SHA256 signed scope file** (`sign-scope`), OWASP WSTG engagement `plan`, manual finding `record` ledger (correlates with SAST/DAST into `confirmed`), and scoped non-destructive `retest` (`verified-fixed` vs `still-open`).
-- **Cross-Engine Correlation, SARIF Import & Guardrails**: Corroborating findings—including external SARIF 2.1.0 imports (`--import-sarif` from Semgrep, Gitleaks, Checkov, or Trivy)—merge into one `confirmed` finding ranked by `severity × confidence`; `iast` remains an honest Phase 4 stub that never fakes findings and enforces its production-blocking interlock.
+- **IAST (`ready`)**: Test-only runtime instrumentation (`IASTSession` via stdlib `sys.addaudithook`) that maps live runtime sinks back to `(file, line, symbol)` and correlates with SAST into `confirmed` findings; **strictly blocked in production** via explicit opt-in and production-environment refusal checks.
+- **Cross-Engine Correlation & SARIF Import**: Corroborating findings—including external SARIF 2.1.0 imports (`--import-sarif` from Semgrep, Gitleaks, Checkov, or Trivy)—merge into one `confirmed` finding ranked by `severity × confidence` under one baseline and one CI gate.
 
 ```bash
 # Run deterministic local security scan (no API key required)
@@ -191,7 +192,7 @@ Stdlib `unittest` only, no pytest needed:
 python3 -m unittest discover -s tests -v
 ```
 
-165 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 41 SAST rules in Python/JS/TS/Go/Java/C/C++ and Phase 1.5 bounded inter-procedural taint, declarative custom rules, `purpleguard.toml` config & `--diff` mode, Secrets git history & redaction, IaC Terraform graph & K8s PSS rules, Phase 2 SCA reachability + CycloneDX/SPDX SBOM, Phase 3 localhost-safe DAST & Assisted Pentest lifecycle, external SARIF import correlation, guardrails, and bridge integration).
+169 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 41 SAST rules in Python/JS/TS/Go/Java/C/C++ and Phase 1.5 bounded inter-procedural taint, declarative custom rules, `purpleguard.toml` config & `--diff` mode, Secrets git history & redaction, IaC Terraform graph & K8s PSS rules, Phase 2 SCA reachability + CycloneDX/SPDX SBOM, Phase 3 localhost-safe DAST & Assisted Pentest lifecycle, Phase 4 test-only IAST runtime sensor & SAST+IAST confirmation, external SARIF import correlation, guardrails, and bridge integration).
 
 Other validators (all stdlib, all green):
 
@@ -223,7 +224,7 @@ purpleguard/                  deterministic AppSec CLI & engines
   models.py  correlation.py   unified finding model (severity x confidence) + cross-engine correlation
   guardrails.py  gate.py      secret redaction, localhost DAST, non-prod IAST, signed Pentest scope, CI gate
   baseline.py  reporters.py   unified baseline with expiration + Terminal / JSON / SARIF / Markdown
-  engines/                    SAST (Python AST + bounded taint, JS/TS, Go, Java, C/C++), Secrets, IaC, SCA + SBOM, honest stubs (DAST/IAST/Pentest)
+  engines/                    7/7 ready: SAST (41 rules + taint), Secrets, IaC, SCA + SBOM, DAST, Pentest, IAST
 standard/                     the portable standard: principles P1-P15 + A1-A6,
                               dimensions D1-D14, severity scale, verdict rules
 protocol/                     pipeline.md (7 stages), escalation.yaml (FR-11 areas)

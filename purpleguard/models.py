@@ -177,6 +177,7 @@ class ScanContext:
     dast_allow_remote: bool = False
     dast_max_requests: int = 40
     iast_enabled: bool = False
+    iast_observations_path: Path | None = None
     pentest_scope_path: Path | None = None
     pentest_public_key_hex: str | None = None
     pentest_ledger_path: Path | None = None

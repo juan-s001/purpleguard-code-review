@@ -11,11 +11,11 @@ from purpleguard.correlation import correlate_findings, rank_findings
 from purpleguard.discovery import discover_diff_files, discover_files
 from purpleguard.engines.dast import DASTEngine
 from purpleguard.engines.iac import IaCEngine
+from purpleguard.engines.iast import IASTEngine
 from purpleguard.engines.pentest import PentestEngine
 from purpleguard.engines.sast import SASTEngine
 from purpleguard.engines.sca import SCAEngine
 from purpleguard.engines.secrets import SecretsEngine
-from purpleguard.engines.stubs import IASTEngine
 from purpleguard.guardrails import GuardrailViolation
 from purpleguard.models import EngineResult, Finding, ScanContext, SecurityEngine
 from purpleguard.sarif_import import import_sarif_findings
@@ -59,6 +59,7 @@ def run_scan(
     dast_allow_remote: bool = False,
     dast_max_requests: int = 40,
     iast_enabled: bool = False,
+    iast_observations_path: Path | None = None,
     pentest_scope_path: Path | None = None,
     pentest_key_hex: str | None = None,
     pentest_ledger_path: Path | None = None,
@@ -93,6 +94,7 @@ def run_scan(
         dast_allow_remote=dast_allow_remote,
         dast_max_requests=dast_max_requests,
         iast_enabled=iast_enabled,
+        iast_observations_path=iast_observations_path,
         pentest_scope_path=pentest_scope_path,
         pentest_public_key_hex=pentest_key_hex or (env or os.environ).get("PURPLEGUARD_SCOPE_KEY"),
         pentest_ledger_path=pentest_ledger_path,

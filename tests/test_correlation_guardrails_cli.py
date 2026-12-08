@@ -164,12 +164,11 @@ class TestGuardrailsAndStubs(unittest.TestCase):
             with self.assertRaises(GuardrailViolation):
                 validate_pentest_scope(scope_path, key_hex=key_hex)
 
-    def test_stubs_report_stub_status_and_never_fake_findings(self) -> None:
+    def test_all_seven_engines_registered_and_ready(self) -> None:
         engines = {e.engine_id: e for e in get_all_engines()}
         self.assertEqual(len(engines), 7)
-        for ready_id in ("sast", "secrets", "iac", "sca", "dast", "pentest"):
-            self.assertEqual(engines[ready_id].status, EngineStatus.READY)
-        self.assertEqual(engines["iast"].status, EngineStatus.STUB)
+        for eng_id in ("sast", "secrets", "iac", "sca", "dast", "iast", "pentest"):
+            self.assertEqual(engines[eng_id].status, EngineStatus.READY)
 
 
 class TestBaselineAndCLI(unittest.TestCase):
