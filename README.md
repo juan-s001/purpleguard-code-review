@@ -1,8 +1,8 @@
-# purpleguard (code-review)
+# purpleguard-code-review
 
-![code review hero](docs/images/hero.svg)
+![purpleguard-code-review hero](docs/images/hero.svg)
 
-Deterministic AppSec + thorough, model-agnostic code review in one local-first CLI.
+**PurpleGuard (code-review)** — Local-first deterministic AppSec (SAST, Secrets, IaC) + thorough, model-agnostic code review in one CLI.
 
 One review standard, one output format, and the model behind it is swappable: Muse, Gemini, Claude, Ergo, Kimi, or any OpenAI-compatible model. The reviewer never knows which model it is talking to. Each model is a thin adapter behind one `complete(prompt, system, max_tokens)` call.
 
@@ -48,7 +48,7 @@ Full PurpleGuard architecture and requirements live in [docs/purpleguard/DESIGN.
 ## Quickstart
 
 ```bash
-cd code-review
+cd purpleguard-code-review
 # Ergo only: pip install boto3   (other models need nothing, stdlib only)
 cp .env.example .env   # fill in ONLY the key(s) you use; .env is gitignored
 
@@ -182,7 +182,7 @@ Stdlib `unittest` only, no pytest needed:
 python3 -m unittest discover -s tests -v
 ```
 
-133 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), and the `codereview-ci` wrapper (verdict exit codes pass through, tool errors map to 1).
+152 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 37 SAST rules in Python/JS/TS/Go/Java/C/C++, Secrets redaction, IaC rules, cross-engine correlation, guardrails, and bridge integration).
 
 Other validators (all stdlib, all green):
 
@@ -198,7 +198,8 @@ python3 golden/tests_negative_controls.py  # 11 bad reviews must fail, OK
 ```
 codereview/                   core engine
   __init__.py  __main__.py    package entry; `python -m codereview`
-  cli.py                      review / list-models / self-check / golden
+  cli.py                      review / security-scan / security-engines / list-models / self-check / golden
+  purpleguard_bridge.py       deterministic PurpleGuard-to-codereview D5 finding bridge
   config.py                   model registry + layered review config (IR-C1..C4)
   inputs.py                   file / directory / git diff loading
   reviewer.py                 prompt, parser, line validation, Reviewer
@@ -209,6 +210,11 @@ codereview/                   core engine
   security.py                 secret redaction, prompt-injection detection (NFR-1/2)
   signals.py                  linter/CI/scanner ingest, duplicate filtering (FR-4)
   providers/                  Muse, Gemini, Claude, Ergo, Kimi, generic
+purpleguard/                  deterministic AppSec CLI & engines
+  models.py  correlation.py   unified finding model (severity x confidence) + cross-engine correlation
+  guardrails.py  gate.py      secret redaction, localhost DAST, non-prod IAST, signed Pentest scope, CI gate
+  baseline.py  reporters.py   unified baseline with expiration + Terminal / JSON / SARIF / Markdown
+  engines/                    SAST (Python, JS/TS, Go, Java, C/C++), Secrets, IaC, honest stubs (SCA/DAST/IAST/Pentest)
 standard/                     the portable standard: principles P1-P15 + A1-A6,
                               dimensions D1-D14, severity scale, verdict rules
 protocol/                     pipeline.md (7 stages), escalation.yaml (FR-11 areas)
@@ -220,7 +226,7 @@ tests/                        unittest suite + vulnerable fixture
 golden/                       26-case golden suite (FR-15) + runner + manifests
 languages/                    13 language packs, 95 rules (LP-1..LP-8)
 adapters/                     MCP server, agent skill, prompt bundle, CI, CLI wrapper
-docs/                         TRACEABILITY.md (requirements to code map)
+docs/                         TRACEABILITY.md + purpleguard/ (DESIGN.md, REQUIREMENTS.md)
 codereview.yaml               optional model additions
 CHANGELOG.md                  version history
 .env.example                  placeholder env var names only
