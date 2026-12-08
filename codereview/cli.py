@@ -87,7 +87,7 @@ def _read_text_arg(path: str | None) -> str | None:
 def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="codereview",
-        description="Thorough, model-agnostic code review. Pick any model; same prompt, same output.",
+        description="purpleguard (code-review) — Deterministic AppSec + model-agnostic code review.",
     )
     sub = p.add_subparsers(dest="command", required=True)
 
@@ -114,8 +114,24 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Print the exact prompt that would be sent, without calling any model (no tokens, no key needed).")
     r.add_argument("--max-tokens", type=int, default=8192, help="Max output tokens (default: 8192; Ergo floors at 8192).")
     r.add_argument("--config", help="Path to codereview.yaml (default: ./codereview.yaml if present).")
+    r.add_argument(
+        "--purpleguard",
+        action="store_true",
+        help="Run PurpleGuard deterministic security engines (SAST, Secrets, IaC) alongside code review.",
+    )
+    r.add_argument(
+        "--purpleguard-engines",
+        default=None,
+        help="Comma-separated PurpleGuard engines to run with --purpleguard (default: sast,secrets,iac).",
+    )
 
     sub.add_parser("list-models", help="List registered models and whether their API key env var is set.")
+    pg = sub.add_parser(
+        "security-scan",
+        help="Run PurpleGuard deterministic security scan locally (no API key or LLM required).",
+    )
+    pg.add_argument("pg_args", nargs=argparse.REMAINDER, help="Arguments forwarded to `purpleguard scan`.")
+    sub.add_parser("security-engines", help="List all seven PurpleGuard security engines and their status.")
     sc = sub.add_parser("self-check", help="FR-14 author self-review: debug leftovers, TODOs without issue, weak description.")
     sc.add_argument("targets", nargs="+", metavar="TARGET",
                     help="File(s), directory, or 'diff' / 'diff:<base>' to self-check.")
@@ -218,11 +234,18 @@ def _cmd_review(args: argparse.Namespace) -> int:
             print(output)
         return 0
 
+    pg_engines = (
+        [e.strip().lower() for e in args.purpleguard_engines.split(",") if e.strip()]
+        if getattr(args, "purpleguard_engines", None)
+        else None
+    )
     try:
         result = reviewer.review(files, spec_text=spec_text, standards_text=standards_text,
                                  description=args.description, self_check=args.self_check,
                                  signals_path=args.signals,
-                                 previous_findings=previous_findings)
+                                 previous_findings=previous_findings,
+                                 purpleguard=bool(getattr(args, "purpleguard", False)),
+                                 purpleguard_engines=pg_engines)
     except MissingCredentialError as exc:
         # Graceful: exact env var, no traceback.
         print(f"error: {exc}", file=sys.stderr)
@@ -233,6 +256,12 @@ def _cmd_review(args: argparse.Namespace) -> int:
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 12
+    except Exception as exc:
+        from purpleguard.guardrails import GuardrailViolation
+        if isinstance(exc, GuardrailViolation):
+            print(f"guardrail error: {exc}", file=sys.stderr)
+            return 2
+        raise
 
     report = result.to_report_dict()
     if args.fmt == "json":
@@ -304,6 +333,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "list-models":
         return _cmd_list_models()
+    if args.command == "security-scan":
+        from purpleguard.cli import main as pg_main
+        return pg_main(["scan", *args.pg_args])
+    if args.command == "security-engines":
+        from purpleguard.cli import main as pg_main
+        return pg_main(["engines"])
     if args.command == "self-check":
         return _cmd_self_check(args)
     if args.command == "golden":

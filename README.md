@@ -1,8 +1,8 @@
-# code-review
+# purpleguard (code-review)
 
 ![code review hero](docs/images/hero.svg)
 
-Thorough code review, any model.
+Deterministic AppSec + thorough, model-agnostic code review in one local-first CLI.
 
 One review standard, one output format, and the model behind it is swappable: Muse, Gemini, Claude, Ergo, Kimi, or any OpenAI-compatible model. The reviewer never knows which model it is talking to. Each model is a thin adapter behind one `complete(prompt, system, max_tokens)` call.
 
@@ -21,6 +21,29 @@ The core engine in `codereview/` computes the verdict, fingerprints findings so 
 Config layers in order: builtin, org, repo `.codereview/config.yml`, flags. A suppression needs a reason and an expiry date. Suppressions for security, data loss or correctness are rejected at load.
 
 No keys are stored anywhere in this repo. Keys are read from environment variables (see `.env.example`).
+
+## Built-in Security Gate (PurpleGuard)
+
+**PurpleGuard** is embedded directly in this repository (`purpleguard/`), providing deterministic, local-first security scanning with zero LLM guesswork and zero cloud upload:
+
+- **SAST (`ready`)**: 37 corpus-verified rules (1.000 precision/recall) across **Python**, **JavaScript/TypeScript**, **Go**, **Java**, and **C/C++**.
+- **Secrets (`ready`)**: Provider + high-entropy credential detection with strict redaction everywhere and `rotate-first` guidance.
+- **IaC (`ready`)**: Terraform, Dockerfile, Kubernetes, and CloudFormation misconfiguration checks.
+- **Cross-Engine Correlation & Guardrails**: Corroborating findings merge into one `confirmed` finding ranked by `severity × confidence`; unimplemented engines (`sca`, `dast`, `iast`, `pentest`) are honest stubs that never fake findings and enforce pre-flight guardrails (localhost-only DAST, production-blocking IAST, signed-scope Pentest).
+
+```bash
+# Run deterministic local security scan (no API key required)
+python -m codereview security-scan path/to/repo
+python -m purpleguard scan path/to/repo --format sarif -o results.sarif
+
+# List all 7 PurpleGuard engines and status
+python -m codereview security-engines
+
+# Combine PurpleGuard deterministic D5 security findings with a model code review
+python -m codereview review path/to/file.py --model claude --purpleguard
+```
+
+Full PurpleGuard architecture and requirements live in [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) and [docs/purpleguard/REQUIREMENTS.md](docs/purpleguard/REQUIREMENTS.md).
 
 ## Quickstart
 

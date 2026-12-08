@@ -541,6 +541,7 @@ class Reviewer:
         description: str | None = None, intent: str | None = None,
         self_check: bool = False, signals_path: str | None = None,
         previous_findings: list | None = None,
+        purpleguard: bool = False, purpleguard_engines: list[str] | None = None,
     ) -> ReviewResult:
         """Run the 7-stage protocol for ``files`` (same stages, same
         shared helpers as ``protocol.run_review`` — FR-7/FR-10).
@@ -689,6 +690,16 @@ class Reviewer:
             for cf in self_check_findings(kept_files, description):
                 result.contract_findings.append(cf)
             run_log.append({"stage": "2-intent", "action": "self-check", "detail": "author mode"})
+        # PurpleGuard deterministic security engines (SAST, Secrets, IaC).
+        if purpleguard:
+            from .purpleguard_bridge import run_purpleguard_on_codefiles
+            pg_findings = run_purpleguard_on_codefiles(kept_files, engines=purpleguard_engines)
+            result.contract_findings.extend(pg_findings)
+            run_log.append({
+                "stage": "3-gather",
+                "action": "purpleguard scan",
+                "detail": f"{len(pg_findings)} deterministic finding(s)",
+            })
         # Signals (FR-4): summarize once, never duplicate a linter finding.
         if signals_path:
             from .signals import filter_linter_duplicates, ingest_signals
