@@ -178,6 +178,12 @@ class ScanContext:
     iast_enabled: bool = False
     pentest_scope_path: Path | None = None
     pentest_public_key_hex: str | None = None
+    sca_advisory_db: Path | None = None
+    taint_enabled: bool = True
+    taint_max_call_depth: int = 4
+    taint_max_nodes: int = 5000
+    extra_sql_sinks: set[str] = field(default_factory=set)
+    extra_path_sanitizers: set[str] = field(default_factory=set)
     env: dict[str, str] = field(default_factory=dict)
 
 

@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 
 from purpleguard.engines.sast_multilang import scan_multilang_file
+from purpleguard.engines.taint import analyze_interprocedural_taint
 from purpleguard.models import (
     EngineResult,
     EngineStatus,
@@ -90,9 +91,18 @@ def _is_const_bool(node: ast.AST | None, expected: bool) -> bool:
 
 
 class _PythonSASTVisitor(ast.NodeVisitor):
-    def __init__(self, rel_path: str, source_lines: list[str]) -> None:
+    def __init__(
+        self,
+        rel_path: str,
+        source_lines: list[str],
+        *,
+        extra_sql_sinks: set[str] | None = None,
+        extra_path_sanitizers: set[str] | None = None,
+    ) -> None:
         self.rel_path = rel_path
         self.source_lines = source_lines
+        self.extra_sql_sinks = extra_sql_sinks or set()
+        self.extra_path_sanitizers = extra_path_sanitizers or set()
         self.findings: list[Finding] = []
         self._func_stack: list[str] = []
         self._imports: dict[str, str] = {}
@@ -223,7 +233,10 @@ class _PythonSASTVisitor(ast.NodeVisitor):
         # Track path construction vs sanitization
         if isinstance(node.value, ast.Call):
             resolved = self._resolve_call_name(node.value.func)
-            if resolved in ("os.path.basename", "os.path.realpath", "os.path.abspath"):
+            if (
+                resolved in ("os.path.basename", "os.path.realpath", "os.path.abspath")
+                or resolved in self.extra_path_sanitizers
+            ):
                 for name in target_names:
                     self._sanitized_path_vars.add(name)
                     self._unsafe_path_vars.discard(name)
@@ -288,7 +301,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
         attr_name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
 
         # Rule 1: CWE-89 SQL Injection
-        if attr_name in ("execute", "executemany") and node.args:
+        if (attr_name in ("execute", "executemany") or resolved in self.extra_sql_sinks) and node.args:
             query_arg = node.args[0]
             if _is_dynamic_string_construction(query_arg) and _contains_sql_keyword(query_arg):
                 self._add(
@@ -542,11 +555,12 @@ class _PythonSASTVisitor(ast.NodeVisitor):
 class SASTEngine(SecurityEngine):
     engine_id = "sast"
     status = EngineStatus.READY
-    description = "Static Application Security Testing (Python, JS/TS, Go, Java, C/C++)"
+    description = "Static Application Security Testing (Python AST + bounded taint, JS/TS, Go, Java, C/C++)"
 
     def run(self, context: ScanContext) -> EngineResult:
         findings: list[Finding] = []
         errors: list[str] = []
+        parsed_python: list[tuple[str, ast.AST, list[str]]] = []
         root = context.target.resolve()
 
         for file_path in context.files:
@@ -571,9 +585,26 @@ class SASTEngine(SecurityEngine):
                 errors.append(f"IO error reading {rel_path}: {exc}")
                 continue
 
-            visitor = _PythonSASTVisitor(rel_path=rel_path, source_lines=source.splitlines())
+            lines = source.splitlines()
+            parsed_python.append((rel_path, tree, lines))
+            visitor = _PythonSASTVisitor(
+                rel_path=rel_path,
+                source_lines=lines,
+                extra_sql_sinks=context.extra_sql_sinks,
+                extra_path_sanitizers=context.extra_path_sanitizers,
+            )
             visitor.visit(tree)
             findings.extend(visitor.findings)
+
+        if context.taint_enabled and parsed_python:
+            taint_findings = analyze_interprocedural_taint(
+                parsed_python,
+                max_call_depth=context.taint_max_call_depth,
+                max_nodes=context.taint_max_nodes,
+                extra_sql_sinks=context.extra_sql_sinks,
+                extra_path_sanitizers=context.extra_path_sanitizers,
+            )
+            findings.extend(taint_findings)
 
         return EngineResult(
             engine_id=self.engine_id,

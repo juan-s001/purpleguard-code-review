@@ -6,12 +6,14 @@ from dataclasses import dataclass, field
 import os
 from pathlib import Path
 
-from purpleguard.correlation import correlate_findings
-from purpleguard.discovery import discover_files
+from purpleguard.config import PurpleGuardConfig, apply_rule_config, load_config
+from purpleguard.correlation import correlate_findings, rank_findings
+from purpleguard.discovery import discover_diff_files, discover_files
 from purpleguard.engines.iac import IaCEngine
 from purpleguard.engines.sast import SASTEngine
+from purpleguard.engines.sca import SCAEngine
 from purpleguard.engines.secrets import SecretsEngine
-from purpleguard.engines.stubs import DASTEngine, IASTEngine, PentestEngine, SCAEngine
+from purpleguard.engines.stubs import DASTEngine, IASTEngine, PentestEngine
 from purpleguard.guardrails import GuardrailViolation
 from purpleguard.models import EngineResult, Finding, ScanContext, SecurityEngine
 
@@ -43,6 +45,7 @@ class ScanReport:
     engine_results: list[EngineResult]
     findings: list[Finding]
     errors: list[str] = field(default_factory=list)
+    config: PurpleGuardConfig = field(default_factory=PurpleGuardConfig)
 
 
 def run_scan(
@@ -54,9 +57,12 @@ def run_scan(
     iast_enabled: bool = False,
     pentest_scope_path: Path | None = None,
     pentest_key_hex: str | None = None,
+    config_path: Path | None = None,
+    diff_base: str | None = None,
+    sca_advisory_db: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> ScanReport:
-    """Orchestrate selected engines, normalize, correlate, and rank findings."""
+    """Orchestrate selected engines, normalize, correlate, apply config, and rank findings."""
     engine_map = get_engine_map()
     if selected_engines is None:
         chosen = list(DEFAULT_STATIC_ENGINES)
@@ -70,7 +76,8 @@ def run_scan(
         excluded = set(exclude_engines)
         chosen = [e for e in chosen if e not in excluded]
 
-    files = discover_files(target)
+    cfg = load_config(target, config_path=config_path)
+    files = discover_diff_files(target, diff_base) if diff_base else discover_files(target)
     context = ScanContext(
         target=target,
         files=files,
@@ -79,6 +86,12 @@ def run_scan(
         iast_enabled=iast_enabled,
         pentest_scope_path=pentest_scope_path,
         pentest_public_key_hex=pentest_key_hex or (env or os.environ).get("PURPLEGUARD_SCOPE_KEY"),
+        sca_advisory_db=sca_advisory_db or cfg.sca.advisory_db,
+        taint_enabled=cfg.sast.taint_enabled,
+        taint_max_call_depth=cfg.sast.taint_max_call_depth,
+        taint_max_nodes=cfg.sast.taint_max_nodes,
+        extra_sql_sinks=set(cfg.sast.extra_sql_sinks),
+        extra_path_sanitizers=set(cfg.sast.extra_path_sanitizers),
         env=dict(env) if env is not None else dict(os.environ),
     )
 
@@ -109,10 +122,12 @@ def run_scan(
         errors.extend(res.errors)
 
     correlated = correlate_findings(raw_findings)
+    configured = rank_findings(apply_rule_config(correlated, cfg))
     return ScanReport(
         target=str(target),
         engines_executed=chosen,
         engine_results=engine_results,
-        findings=correlated,
+        findings=configured,
         errors=errors,
+        config=cfg,
     )

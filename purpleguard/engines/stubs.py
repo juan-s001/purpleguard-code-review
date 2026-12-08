@@ -1,4 +1,4 @@
-"""Honest stubs for planned engines (Phase 2-4): never fake findings, always enforce guardrails."""
+"""Honest stubs for planned runtime engines (Phase 3-4): never fake findings, always enforce guardrails."""
 
 from __future__ import annotations
 
@@ -8,20 +8,6 @@ from purpleguard.guardrails import (
     validate_pentest_scope,
 )
 from purpleguard.models import EngineResult, EngineStatus, ScanContext, SecurityEngine
-
-
-class SCAEngine(SecurityEngine):
-    engine_id = "sca"
-    status = EngineStatus.STUB
-    description = "Software Composition Analysis & SBOM generation (Phase 2 stub)"
-
-    def run(self, context: ScanContext) -> EngineResult:
-        return EngineResult(
-            engine_id=self.engine_id,
-            status=self.status,
-            findings=[],
-            notes=["SCA engine is a Phase 2 stub; no findings emitted."],
-        )
 
 
 class DASTEngine(SecurityEngine):

@@ -9,7 +9,9 @@ from typing import Sequence
 
 from purpleguard import __version__
 from purpleguard.baseline import apply_baseline, create_baseline, load_baseline
+from purpleguard.discovery import discover_files
 from purpleguard.engines.registry import get_all_engines, run_scan
+from purpleguard.engines.sca import discover_components, generate_sbom
 from purpleguard.gate import (
     EXIT_CONFIG_OR_GUARDRAIL_ERROR,
     EXIT_INTERNAL_ERROR,
@@ -54,11 +56,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan_p.add_argument("--output", "-o", type=Path, default=None, help="Write report to file.")
     scan_p.add_argument("--baseline", type=Path, default=None, help="Baseline file path.")
+    scan_p.add_argument("--config", type=Path, default=None, help="Path to purpleguard.toml config file.")
+    scan_p.add_argument(
+        "--diff",
+        dest="diff_base",
+        type=str,
+        default=None,
+        help="Scan only files changed relative to git ref (e.g., --diff main).",
+    )
+    scan_p.add_argument(
+        "--osv-db",
+        type=Path,
+        default=None,
+        help="Path to local OSV advisory JSON file or directory for offline SCA.",
+    )
     scan_p.add_argument(
         "--fail-on",
         choices=("critical", "high", "medium", "low", "info"),
-        default="high",
-        help="Minimum severity that fails the CI gate (default: high).",
+        default=None,
+        help="Minimum severity that fails the CI gate (default: high or purpleguard.toml gate.fail_on).",
     )
     scan_p.add_argument(
         "--min-risk-score",
@@ -91,6 +107,17 @@ def build_parser() -> argparse.ArgumentParser:
     create_p.add_argument("--engines", type=str, default=None, help="Comma-separated engines to run.")
     create_p.add_argument("--reason", type=str, default="Initial baseline", help="Baseline entry reason.")
 
+    # purpleguard sbom
+    sbom_p = sub.add_parser("sbom", help="Generate a local CycloneDX or SPDX SBOM from lockfiles.")
+    sbom_p.add_argument("target", type=Path, help="Path to repository or lockfile.")
+    sbom_p.add_argument(
+        "--format",
+        choices=("cyclonedx", "spdx"),
+        default="cyclonedx",
+        help="SBOM format (default: cyclonedx).",
+    )
+    sbom_p.add_argument("--output", "-o", type=Path, default=None, help="Write SBOM JSON to file.")
+
     return parser
 
 
@@ -119,6 +146,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Guardrail error: {exc}", file=sys.stderr)
             return EXIT_CONFIG_OR_GUARDRAIL_ERROR
 
+    if args.command == "sbom":
+        if not args.target.exists():
+            print(f"Error: target not found: {args.target}", file=sys.stderr)
+            return EXIT_CONFIG_OR_GUARDRAIL_ERROR
+        files = discover_files(args.target)
+        components = discover_components(args.target, files)
+        sbom_json = generate_sbom(
+            components,
+            fmt=args.format,
+            target_name=args.target.resolve().name,
+        )
+        if args.output is not None:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(sbom_json, encoding="utf-8")
+            print(f"Wrote {args.format} SBOM with {len(components)} component(s) to {args.output}")
+        else:
+            sys.stdout.write(sbom_json)
+        return EXIT_PASS
+
     if args.command == "scan":
         if not args.target.exists():
             print(f"Error: target not found: {args.target}", file=sys.stderr)
@@ -134,6 +180,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 iast_enabled=args.iast_test_mode,
                 pentest_scope_path=args.pentest_scope,
                 pentest_key_hex=args.pentest_key,
+                config_path=args.config,
+                diff_base=args.diff_base,
+                sca_advisory_db=args.osv_db,
             )
         except GuardrailViolation as exc:
             print(f"Guardrail violation: {exc}", file=sys.stderr)
@@ -147,9 +196,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             entries = load_baseline(args.baseline)
             baseline_res = apply_baseline(report.findings, entries)
 
+        fail_on_sev = (
+            Severity.from_str(args.fail_on)
+            if args.fail_on is not None
+            else (report.config.fail_on or Severity.HIGH)
+        )
+        min_risk = (
+            args.min_risk_score
+            if args.min_risk_score is not None
+            else report.config.min_risk_score
+        )
         policy = GatePolicy(
-            fail_on_severity=Severity.from_str(args.fail_on),
-            min_risk_score=args.min_risk_score,
+            fail_on_severity=fail_on_sev,
+            min_risk_score=min_risk,
         )
         gate_res = evaluate_gate(report.findings, policy)
 

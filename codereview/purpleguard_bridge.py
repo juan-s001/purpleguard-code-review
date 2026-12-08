@@ -102,7 +102,7 @@ def run_purpleguard_on_codefiles(
 
         report = run_scan(
             target=root,
-            selected_engines=engines or ["sast", "secrets", "iac"],
+            selected_engines=engines or ["sast", "secrets", "iac", "sca"],
         )
 
     return [to_contract_finding(f, path_lookup=path_lookup) for f in report.findings]

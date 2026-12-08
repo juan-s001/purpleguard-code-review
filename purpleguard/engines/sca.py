@@ -1,0 +1,523 @@
+"""Phase 2: SCA Engine — lockfile parsing, CycloneDX/SPDX SBOM generation, and offline OSV advisory matching."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover
+    tomllib = None  # type: ignore[assignment]
+
+from purpleguard import __version__
+from purpleguard.models import (
+    EngineResult,
+    EngineStatus,
+    Evidence,
+    Finding,
+    Location,
+    Remediation,
+    ScanContext,
+    SecurityEngine,
+    Severity,
+    compute_fingerprint,
+)
+
+
+@dataclass(frozen=True)
+class Component:
+    ecosystem: str  # "PyPI", "npm", "Go", "crates.io"
+    name: str
+    version: str
+    purl: str
+    manifest_path: str
+    line: int = 1
+
+
+@dataclass(frozen=True)
+class Advisory:
+    advisory_id: str
+    ecosystem: str
+    package: str
+    introduced: str
+    fixed: str | None
+    severity: Severity
+    cwe: tuple[str, ...]
+    summary: str
+
+
+# Compact built-in offline baseline of well-known CVEs (OSV-compatible schema).
+# Users can supply full local OSV JSON directories/bundles via --osv-db or purpleguard.toml.
+_BUILTIN_ADVISORIES: tuple[Advisory, ...] = (
+    Advisory(
+        advisory_id="GHSA-8q59-q68h-6hv4",
+        ecosystem="PyPI",
+        package="pyyaml",
+        introduced="0",
+        fixed="5.4",
+        severity=Severity.CRITICAL,
+        cwe=("CWE-502",),
+        summary="PyYAML arbitrary code execution via full_load/FullLoader.",
+    ),
+    Advisory(
+        advisory_id="GHSA-g4mx-q9vg-27p4",
+        ecosystem="PyPI",
+        package="urllib3",
+        introduced="0",
+        fixed="1.26.18",
+        severity=Severity.HIGH,
+        cwe=("CWE-200",),
+        summary="urllib3 leaks Cookie header on cross-origin redirects.",
+    ),
+    Advisory(
+        advisory_id="GHSA-h75v-3vvj-5mfj",
+        ecosystem="PyPI",
+        package="jinja2",
+        introduced="0",
+        fixed="3.1.4",
+        severity=Severity.MEDIUM,
+        cwe=("CWE-79",),
+        summary="Jinja2 XSS via xmlattr filter attribute injection.",
+    ),
+    Advisory(
+        advisory_id="GHSA-35jh-r3h4-6jhm",
+        ecosystem="npm",
+        package="lodash",
+        introduced="0",
+        fixed="4.17.21",
+        severity=Severity.HIGH,
+        cwe=("CWE-94",),
+        summary="Lodash command/template injection via template function.",
+    ),
+    Advisory(
+        advisory_id="GHSA-xvch-5gv4-984h",
+        ecosystem="npm",
+        package="minimist",
+        introduced="0",
+        fixed="1.2.6",
+        severity=Severity.CRITICAL,
+        cwe=("CWE-1321",),
+        summary="minimist prototype pollution vulnerability.",
+    ),
+    Advisory(
+        advisory_id="GO-2024-2687",
+        ecosystem="Go",
+        package="golang.org/x/net",
+        introduced="0",
+        fixed="0.23.0",
+        severity=Severity.HIGH,
+        cwe=("CWE-400",),
+        summary="golang.org/x/net HTTP/2 CONTINUATION flood denial of service.",
+    ),
+)
+
+_PURL_TYPE = {
+    "PyPI": "pypi",
+    "npm": "npm",
+    "Go": "golang",
+    "crates.io": "cargo",
+}
+
+
+def make_purl(ecosystem: str, name: str, version: str) -> str:
+    ptype = _PURL_TYPE.get(ecosystem, ecosystem.lower())
+    return f"pkg:{ptype}/{name}@{version}"
+
+
+def _version_tuple(ver: str) -> tuple[int, ...]:
+    cleaned = ver.strip().lstrip("vV")
+    nums = [int(p) for p in re.findall(r"\d+", cleaned)]
+    return tuple(nums) if nums else (0,)
+
+
+def _is_version_affected(version: str, introduced: str, fixed: str | None) -> bool:
+    v = _version_tuple(version)
+    intro = _version_tuple(introduced) if introduced else (0,)
+    if v < intro:
+        return False
+    if fixed is not None:
+        return v < _version_tuple(fixed)
+    return True
+
+
+def _parse_requirements_txt(path: Path, rel_path: str) -> list[Component]:
+    comps: list[Component] = []
+    req_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:==|===)\s*([A-Za-z0-9_.\-+]+)")
+    for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+        stripped = line.split("#", 1)[0].strip()
+        if not stripped or stripped.startswith("-"):
+            continue
+        m = req_re.match(stripped)
+        if m:
+            name, version = m.group(1), m.group(2)
+            comps.append(
+                Component(
+                    ecosystem="PyPI",
+                    name=name,
+                    version=version,
+                    purl=make_purl("PyPI", name.lower(), version),
+                    manifest_path=rel_path,
+                    line=lineno,
+                )
+            )
+    return comps
+
+
+def _parse_toml_lock_packages(path: Path, rel_path: str, ecosystem: str) -> list[Component]:
+    """Parse poetry.lock or Cargo.lock [[package]] entries."""
+    comps: list[Component] = []
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    if tomllib is not None:
+        try:
+            data = tomllib.loads(text)
+            for pkg in data.get("package", []):
+                name = str(pkg.get("name", "")).strip()
+                version = str(pkg.get("version", "")).strip()
+                if name and version:
+                    comps.append(
+                        Component(
+                            ecosystem=ecosystem,
+                            name=name,
+                            version=version,
+                            purl=make_purl(ecosystem, name.lower(), version),
+                            manifest_path=rel_path,
+                            line=1,
+                        )
+                    )
+            return comps
+        except ValueError:
+            pass
+    return comps
+
+
+def _parse_package_lock_json(path: Path, rel_path: str) -> list[Component]:
+    comps: list[Component] = []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except ValueError:
+        return comps
+
+    seen: set[tuple[str, str]] = set()
+    packages = data.get("packages")
+    if isinstance(packages, dict):
+        for pkg_path, info in packages.items():
+            if not pkg_path or not isinstance(info, dict):
+                continue
+            version = str(info.get("version", "")).strip()
+            if not version:
+                continue
+            name = str(info.get("name", "")).strip()
+            if not name and "node_modules/" in pkg_path:
+                name = pkg_path.rsplit("node_modules/", 1)[-1]
+            if name and (name, version) not in seen:
+                seen.add((name, version))
+                comps.append(
+                    Component(
+                        ecosystem="npm",
+                        name=name,
+                        version=version,
+                        purl=make_purl("npm", name, version),
+                        manifest_path=rel_path,
+                        line=1,
+                    )
+                )
+    elif isinstance(data.get("dependencies"), dict):
+        for name, info in data["dependencies"].items():
+            if not isinstance(info, dict):
+                continue
+            version = str(info.get("version", "")).strip()
+            if name and version and (name, version) not in seen:
+                seen.add((name, version))
+                comps.append(
+                    Component(
+                        ecosystem="npm",
+                        name=name,
+                        version=version,
+                        purl=make_purl("npm", name, version),
+                        manifest_path=rel_path,
+                        line=1,
+                    )
+                )
+    return comps
+
+
+def _parse_go_mod(path: Path, rel_path: str) -> list[Component]:
+    comps: list[Component] = []
+    line_re = re.compile(r"^\s*(?:require\s+)?([a-zA-Z0-9.\-_/]+)\s+(v[0-9][^\s/]*)")
+    for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+        stripped = line.split("//", 1)[0].strip()
+        if not stripped or stripped.startswith(("module ", "go ", "replace ", "exclude ")):
+            continue
+        m = line_re.match(stripped)
+        if m:
+            mod, ver = m.group(1), m.group(2).lstrip("v")
+            comps.append(
+                Component(
+                    ecosystem="Go",
+                    name=mod,
+                    version=ver,
+                    purl=make_purl("Go", mod, ver),
+                    manifest_path=rel_path,
+                    line=lineno,
+                )
+            )
+    return comps
+
+
+def _parse_go_sum(path: Path, rel_path: str) -> list[Component]:
+    comps: list[Component] = []
+    seen: set[tuple[str, str]] = set()
+    for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+        parts = line.strip().split()
+        if len(parts) < 2:
+            continue
+        mod = parts[0]
+        ver_raw = parts[1].split("/", 1)[0].lstrip("v")
+        if mod and ver_raw and (mod, ver_raw) not in seen:
+            seen.add((mod, ver_raw))
+            comps.append(
+                Component(
+                    ecosystem="Go",
+                    name=mod,
+                    version=ver_raw,
+                    purl=make_purl("Go", mod, ver_raw),
+                    manifest_path=rel_path,
+                    line=lineno,
+                )
+            )
+    return comps
+
+
+def discover_components(target: Path, files: list[Path]) -> list[Component]:
+    """Parse supported dependency manifests/lockfiles into normalized Components."""
+    root = target.resolve()
+    components: list[Component] = []
+    seen_purls: set[tuple[str, str]] = set()
+
+    for file_path in files:
+        rel_path = (
+            file_path.name
+            if root.is_file()
+            else file_path.resolve().relative_to(root).as_posix()
+        )
+        name = file_path.name.lower()
+        found: list[Component] = []
+        if name == "requirements.txt" or (name.startswith("requirements-") and name.endswith(".txt")):
+            found = _parse_requirements_txt(file_path, rel_path)
+        elif name == "poetry.lock":
+            found = _parse_toml_lock_packages(file_path, rel_path, "PyPI")
+        elif name == "cargo.lock":
+            found = _parse_toml_lock_packages(file_path, rel_path, "crates.io")
+        elif name == "package-lock.json":
+            found = _parse_package_lock_json(file_path, rel_path)
+        elif name == "go.mod":
+            found = _parse_go_mod(file_path, rel_path)
+        elif name == "go.sum":
+            found = _parse_go_sum(file_path, rel_path)
+
+        for comp in found:
+            key = (comp.purl, comp.manifest_path)
+            if key not in seen_purls:
+                seen_purls.add(key)
+                components.append(comp)
+
+    return sorted(components, key=lambda c: (c.ecosystem, c.name.lower(), c.version))
+
+
+def _parse_osv_record(rec: dict[str, Any]) -> list[Advisory]:
+    """Convert an OSV JSON record into one or more Advisory objects."""
+    adv_id = str(rec.get("id", "")).strip()
+    if not adv_id:
+        return []
+    summary = str(rec.get("summary") or rec.get("details") or f"Advisory {adv_id}").strip()
+    db_spec = rec.get("database_specific") or {}
+    sev_str = str(db_spec.get("severity", "high")).lower()
+    if sev_str == "moderate":
+        sev_str = "medium"
+    try:
+        severity = Severity.from_str(sev_str)
+    except ValueError:
+        severity = Severity.HIGH
+
+    cwes = tuple(str(c) for c in db_spec.get("cwe_ids", [])) or ("CWE-1395",)
+    out: list[Advisory] = []
+
+    for affected in rec.get("affected", []) or []:
+        pkg = affected.get("package") or {}
+        eco = str(pkg.get("ecosystem", "")).strip()
+        pkg_name = str(pkg.get("name", "")).strip().lower()
+        if not eco or not pkg_name:
+            continue
+        for rng in affected.get("ranges", []) or []:
+            introduced = "0"
+            fixed: str | None = None
+            for ev in rng.get("events", []) or []:
+                if "introduced" in ev:
+                    introduced = str(ev["introduced"])
+                if "fixed" in ev:
+                    fixed = str(ev["fixed"])
+            out.append(
+                Advisory(
+                    advisory_id=adv_id,
+                    ecosystem=eco,
+                    package=pkg_name,
+                    introduced=introduced,
+                    fixed=fixed,
+                    severity=severity,
+                    cwe=cwes,
+                    summary=summary,
+                )
+            )
+    return out
+
+
+def load_local_advisories(advisory_db: Path | None = None) -> list[Advisory]:
+    """Load built-in offline advisories plus any local OSV JSON files/bundles."""
+    advisories: list[Advisory] = list(_BUILTIN_ADVISORIES)
+    if advisory_db is None or not advisory_db.exists():
+        return advisories
+
+    json_files = [advisory_db] if advisory_db.is_file() else sorted(advisory_db.rglob("*.json"))
+    for jf in json_files:
+        try:
+            payload = json.loads(jf.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        records = payload if isinstance(payload, list) else payload.get("advisories", [payload])
+        for rec in records:
+            if isinstance(rec, dict):
+                advisories.extend(_parse_osv_record(rec))
+
+    return advisories
+
+
+def generate_sbom(
+    components: list[Component],
+    *,
+    fmt: str = "cyclonedx",
+    target_name: str = "project",
+) -> str:
+    """Generate a local CycloneDX 1.5 or SPDX 2.3 SBOM JSON document."""
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if fmt.lower() == "spdx":
+        doc = {
+            "spdxVersion": "SPDX-2.3",
+            "dataLicense": "CC0-1.0",
+            "SPDXID": "SPDXRef-DOCUMENT",
+            "name": target_name,
+            "documentNamespace": f"https://purpleguard.local/spdx/{target_name}",
+            "creationInfo": {
+                "created": timestamp,
+                "creators": [f"Tool: PurpleGuard-{__version__}"],
+            },
+            "packages": [
+                {
+                    "SPDXID": f"SPDXRef-Package-{idx}",
+                    "name": c.name,
+                    "versionInfo": c.version,
+                    "downloadLocation": "NOASSERTION",
+                    "externalRefs": [
+                        {
+                            "referenceCategory": "PACKAGE-MANAGER",
+                            "referenceType": "purl",
+                            "referenceLocator": c.purl,
+                        }
+                    ],
+                }
+                for idx, c in enumerate(components, start=1)
+            ],
+        }
+        return json.dumps(doc, indent=2) + "\n"
+
+    # Default: CycloneDX 1.5
+    bom = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {
+            "timestamp": timestamp,
+            "tools": [{"vendor": "PurpleGuard", "name": "purpleguard", "version": __version__}],
+            "component": {"type": "application", "name": target_name},
+        },
+        "components": [
+            {
+                "type": "library",
+                "name": c.name,
+                "version": c.version,
+                "purl": c.purl,
+                "properties": [
+                    {"name": "purpleguard:ecosystem", "value": c.ecosystem},
+                    {"name": "purpleguard:manifest", "value": c.manifest_path},
+                ],
+            }
+            for c in components
+        ],
+    }
+    return json.dumps(bom, indent=2) + "\n"
+
+
+class SCAEngine(SecurityEngine):
+    engine_id = "sca"
+    status = EngineStatus.READY
+    description = "Software Composition Analysis, offline OSV advisory matching & CycloneDX/SPDX SBOM"
+
+    def run(self, context: ScanContext) -> EngineResult:
+        components = discover_components(context.target, context.files)
+        advisories = load_local_advisories(context.sca_advisory_db)
+
+        by_pkg: dict[tuple[str, str], list[Advisory]] = {}
+        for adv in advisories:
+            by_pkg.setdefault((adv.ecosystem.lower(), adv.package.lower()), []).append(adv)
+
+        findings: list[Finding] = []
+        for comp in components:
+            matches = by_pkg.get((comp.ecosystem.lower(), comp.name.lower()), [])
+            for adv in matches:
+                if not _is_version_affected(comp.version, adv.introduced, adv.fixed):
+                    continue
+                rule_id = f"sca.{adv.advisory_id.lower()}"
+                fix_hint = (
+                    f"Upgrade {comp.name} from {comp.version} to >= {adv.fixed} (manual update; PurpleGuard never auto-bumps lockfiles)."
+                    if adv.fixed
+                    else f"No fixed version listed for {comp.name}@{comp.version}; review advisory {adv.advisory_id} and mitigate or replace."
+                )
+                fp = compute_fingerprint(rule_id, comp.manifest_path, comp.purl)
+                findings.append(
+                    Finding(
+                        rule_id=rule_id,
+                        title=f"Vulnerable dependency {comp.name}@{comp.version} ({adv.advisory_id})",
+                        cwe=list(adv.cwe),
+                        engines=["sca"],
+                        severity=adv.severity,
+                        confidence=0.95,
+                        location=Location(
+                            kind="dependency",
+                            path=comp.manifest_path,
+                            start_line=comp.line,
+                            end_line=comp.line,
+                            resource=comp.purl,
+                        ),
+                        evidence=[
+                            Evidence(
+                                engine="sca",
+                                summary=adv.summary,
+                                snippet=f"{comp.name}=={comp.version} ({comp.purl})",
+                            )
+                        ],
+                        remediation=Remediation(summary=fix_hint, rotate_first=False),
+                        fingerprint=fp,
+                    )
+                )
+
+        return EngineResult(
+            engine_id=self.engine_id,
+            status=self.status,
+            findings=findings,
+            notes=[f"Analyzed {len(components)} dependency component(s) offline."],
+        )

@@ -131,6 +131,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run PurpleGuard deterministic security scan locally (no API key or LLM required).",
     )
     pg.add_argument("pg_args", nargs=argparse.REMAINDER, help="Arguments forwarded to `purpleguard scan`.")
+    sb = sub.add_parser(
+        "security-sbom",
+        help="Generate a local CycloneDX or SPDX SBOM via PurpleGuard SCA.",
+    )
+    sb.add_argument("sbom_args", nargs=argparse.REMAINDER, help="Arguments forwarded to `purpleguard sbom`.")
     sub.add_parser("security-engines", help="List all seven PurpleGuard security engines and their status.")
     sc = sub.add_parser("self-check", help="FR-14 author self-review: debug leftovers, TODOs without issue, weak description.")
     sc.add_argument("targets", nargs="+", metavar="TARGET",
@@ -336,6 +341,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "security-scan":
         from purpleguard.cli import main as pg_main
         return pg_main(["scan", *args.pg_args])
+    if args.command == "security-sbom":
+        from purpleguard.cli import main as pg_main
+        return pg_main(["sbom", *args.sbom_args])
     if args.command == "security-engines":
         from purpleguard.cli import main as pg_main
         return pg_main(["engines"])

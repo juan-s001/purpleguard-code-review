@@ -26,15 +26,20 @@ No keys are stored anywhere in this repo. Keys are read from environment variabl
 
 **PurpleGuard** is embedded directly in this repository (`purpleguard/`), providing deterministic, local-first security scanning with zero LLM guesswork and zero cloud upload:
 
-- **SAST (`ready`)**: 37 corpus-verified rules (1.000 precision/recall) across **Python**, **JavaScript/TypeScript**, **Go**, **Java**, and **C/C++**.
+- **SAST (`ready`)**: 37 corpus-verified rules (1.000 precision/recall) across **Python**, **JavaScript/TypeScript**, **Go**, **Java**, and **C/C++**, plus **Phase 1.5 bounded inter-procedural taint analysis** and `purpleguard.toml` rule configuration.
 - **Secrets (`ready`)**: Provider + high-entropy credential detection with strict redaction everywhere and `rotate-first` guidance.
 - **IaC (`ready`)**: Terraform, Dockerfile, Kubernetes, and CloudFormation misconfiguration checks.
-- **Cross-Engine Correlation & Guardrails**: Corroborating findings merge into one `confirmed` finding ranked by `severity × confidence`; unimplemented engines (`sca`, `dast`, `iast`, `pentest`) are honest stubs that never fake findings and enforce pre-flight guardrails (localhost-only DAST, production-blocking IAST, signed-scope Pentest).
+- **SCA (`ready`)**: Lockfile dependency parsing (`requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock`), offline OSV advisory matching (no auto-bump), and local **CycloneDX 1.5 / SPDX 2.3 SBOM** generation.
+- **Cross-Engine Correlation & Guardrails**: Corroborating findings merge into one `confirmed` finding ranked by `severity × confidence`; unimplemented runtime engines (`dast`, `iast`, `pentest`) are honest stubs that never fake findings and enforce pre-flight guardrails (localhost-only DAST, production-blocking IAST, signed-scope Pentest).
 
 ```bash
 # Run deterministic local security scan (no API key required)
 python -m codereview security-scan path/to/repo
+python -m codereview security-scan path/to/repo --diff main --config purpleguard.toml
 python -m purpleguard scan path/to/repo --format sarif -o results.sarif
+
+# Generate a local CycloneDX or SPDX SBOM
+python -m codereview security-sbom path/to/repo --format cyclonedx -o sbom.json
 
 # List all 7 PurpleGuard engines and status
 python -m codereview security-engines
@@ -182,7 +187,7 @@ Stdlib `unittest` only, no pytest needed:
 python3 -m unittest discover -s tests -v
 ```
 
-152 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 37 SAST rules in Python/JS/TS/Go/Java/C/C++, Secrets redaction, IaC rules, cross-engine correlation, guardrails, and bridge integration).
+158 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 37 SAST rules in Python/JS/TS/Go/Java/C/C++ and Phase 1.5 bounded inter-procedural taint, `purpleguard.toml` config & `--diff` mode, Secrets redaction, IaC rules, Phase 2 SCA + CycloneDX/SPDX SBOM, cross-engine correlation, guardrails, and bridge integration).
 
 Other validators (all stdlib, all green):
 
@@ -214,7 +219,7 @@ purpleguard/                  deterministic AppSec CLI & engines
   models.py  correlation.py   unified finding model (severity x confidence) + cross-engine correlation
   guardrails.py  gate.py      secret redaction, localhost DAST, non-prod IAST, signed Pentest scope, CI gate
   baseline.py  reporters.py   unified baseline with expiration + Terminal / JSON / SARIF / Markdown
-  engines/                    SAST (Python, JS/TS, Go, Java, C/C++), Secrets, IaC, honest stubs (SCA/DAST/IAST/Pentest)
+  engines/                    SAST (Python AST + bounded taint, JS/TS, Go, Java, C/C++), Secrets, IaC, SCA + SBOM, honest stubs (DAST/IAST/Pentest)
 standard/                     the portable standard: principles P1-P15 + A1-A6,
                               dimensions D1-D14, severity scale, verdict rules
 protocol/                     pipeline.md (7 stages), escalation.yaml (FR-11 areas)
