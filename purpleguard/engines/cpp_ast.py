@@ -1,0 +1,1246 @@
+"""Phase 1: C/C++ AST & Bounded Memory-Safety / Taint Engine.
+
+Supports:
+- Optional Tree-sitter (`pip install '.[cpp]'`) frontend detection with a
+  zero-dependency recursive-descent C/C++ tokenizer + structured function/block/CFG
+  parser so headerless embedded C/C++ snippets (Juliet, CVEs) analyze cleanly out of the box.
+- Five high-precision analyzers with multi-step SARIF `codeFlows` traces:
+  1. Tainted Length / Integer Overflow -> Allocation/Copy (CWE-190 + CWE-122 / CWE-787)
+  2. Bounded Buffer Write & Loop Off-by-One Check (CWE-787 / CWE-121)
+  3. Lifetime / Use-After-Free & Double-Free (CWE-416 / CWE-415)
+  4. Resource & Handle Leak on Early-Return Paths (CWE-404 / CWE-401 / CWE-775)
+  5. AST-Accurate Format String, Unsafe API & Unchecked scanf (CWE-134 / CWE-242 / CWE-676)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import importlib.util
+from pathlib import Path
+import re
+from typing import Any
+
+from purpleguard.models import (
+    Evidence,
+    Finding,
+    Location,
+    Remediation,
+    Severity,
+    compute_fingerprint,
+)
+
+CPP_EXTENSIONS = {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp"}
+HAS_TREE_SITTER_CPP = bool(
+    importlib.util.find_spec("tree_sitter")
+    and importlib.util.find_spec("tree_sitter_c")
+    and importlib.util.find_spec("tree_sitter_cpp")
+)
+
+_CONTROL_KEYWORDS = {"if", "else", "for", "while", "switch", "do", "catch"}
+_ALLOC_FUNCS = {"malloc", "calloc", "realloc", "strdup", "strndup"}
+_FREE_FUNCS = {"free"}
+_RESOURCE_ACQUIRE_FUNCS: dict[str, tuple[str, set[str]]] = {
+    "fopen": ("CWE-775", {"fclose"}),
+    "open": ("CWE-775", {"close"}),
+    "socket": ("CWE-775", {"close", "closesocket"}),
+    "malloc": ("CWE-401", {"free"}),
+    "calloc": ("CWE-401", {"free"}),
+    "realloc": ("CWE-401", {"free"}),
+    "strdup": ("CWE-401", {"free"}),
+}
+_UNTRUSTED_LEN_FUNCS = {"read", "recv", "recvfrom", "atoi", "atol", "strtol", "strtoul", "ntohl", "ntohs", "fread"}
+_OVERFLOW_GUARD_PAT = re.compile(
+    r"(?:SIZE_MAX|INT_MAX|UINT_MAX|SSIZE_MAX|__builtin_(?:add|mul|sub)_overflow|ckd_(?:add|mul))"
+)
+_RAII_PAT = re.compile(r"\b(?:std::)?(?:unique_ptr|shared_ptr|weak_ptr|vector|string|ifstream|ofstream|fstream|lock_guard|unique_lock)\b")
+_FORMAT_SINK_ARG_INDEX: dict[str, int] = {
+    "printf": 0,
+    "fprintf": 1,
+    "syslog": 1,
+    "sprintf": 1,
+    "snprintf": 2,
+    "vprintf": 0,
+    "vfprintf": 1,
+}
+_SCANF_FMT_ARG_INDEX: dict[str, int] = {
+    "scanf": 0,
+    "sscanf": 1,
+    "fscanf": 1,
+}
+_UNSAFE_API_FUNCS: dict[str, tuple[str, str, Severity]] = {
+    "gets": ("CWE-242", "gets() performs unbounded input read and was removed in C11.", Severity.CRITICAL),
+    "strcpy": ("CWE-120", "strcpy() copies without checking destination buffer capacity.", Severity.HIGH),
+    "strcat": ("CWE-120", "strcat() concatenates without checking destination buffer capacity.", Severity.HIGH),
+    "sprintf": ("CWE-120", "sprintf() writes formatted output without a destination size bound.", Severity.HIGH),
+}
+
+
+# ---------------------------------------------------------------------------
+# Lexer & Structured C/C++ IR
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Token:
+    kind: str  # "IDENT", "NUM", "STR", "CHAR", "OP", "PUNCT"
+    value: str
+    line: int
+
+
+@dataclass
+class SimpleStmt:
+    tokens: list[Token]
+    text: str
+    line: int
+
+
+@dataclass
+class ReturnStmt:
+    tokens: list[Token]
+    expr: str
+    line: int
+
+
+@dataclass
+class IfStmt:
+    cond_tokens: list[Token]
+    cond_text: str
+    then_body: list[Any]
+    else_body: list[Any]
+    line: int
+
+
+@dataclass
+class LoopStmt:
+    kind: str  # "for" | "while"
+    header_tokens: list[Token]
+    header_text: str
+    body: list[Any]
+    line: int
+
+
+@dataclass
+class BlockStmt:
+    stmts: list[Any]
+    line: int
+
+
+@dataclass
+class CppFunction:
+    name: str
+    params: list[tuple[str, str]]  # (type_str, param_name)
+    body: list[Any]
+    start_line: int
+    end_line: int
+
+
+def _extract_macro_ints(source: str) -> dict[str, int]:
+    """Extract simple `#define NAME 64` integer constants for buffer-bound resolution."""
+    consts: dict[str, int] = {}
+    pat = re.compile(r"^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+\(?\s*(0x[0-9a-fA-F]+|\d+)\s*\)?\s*(?://.*|/\*.*\*/)?$")
+    for line in source.splitlines():
+        m = pat.match(line)
+        if m:
+            try:
+                consts[m.group(1)] = int(m.group(2), 0)
+            except ValueError:
+                pass
+    return consts
+
+
+def tokenize_cpp(source: str) -> list[Token]:
+    """Tokenize C/C++ source, stripping comments and preprocessor directives while preserving line numbers."""
+    tokens: list[Token] = []
+    i = 0
+    n = len(source)
+    line = 1
+    at_line_start = True
+
+    two_char_ops = {"->", "<=", ">=", "==", "!=", "&&", "||", "<<", ">>", "::", "++", "--", "+=", "-=", "*=", "/="}
+
+    while i < n:
+        ch = source[i]
+
+        if ch == "\n":
+            line += 1
+            at_line_start = True
+            i += 1
+            continue
+
+        if ch in " \t\r\f\v":
+            i += 1
+            continue
+
+        # Preprocessor directive line (skip with backslash-continuation support)
+        if ch == "#" and at_line_start:
+            while i < n:
+                if source[i] == "\\" and i + 1 < n and source[i + 1] == "\n":
+                    line += 1
+                    i += 2
+                    continue
+                if source[i] == "\n":
+                    break
+                i += 1
+            continue
+
+        at_line_start = False
+
+        # Line comment //
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            i += 2
+            while i < n and source[i] != "\n":
+                i += 1
+            continue
+
+        # Block comment /* ... */
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (source[i] == "*" and source[i + 1] == "/"):
+                if source[i] == "\n":
+                    line += 1
+                i += 1
+            i = min(n, i + 2)
+            continue
+
+        # String literal
+        if ch == '"':
+            start_line = line
+            j = i + 1
+            while j < n:
+                if source[j] == "\\" and j + 1 < n:
+                    if source[j + 1] == "\n":
+                        line += 1
+                    j += 2
+                    continue
+                if source[j] == '"':
+                    j += 1
+                    break
+                if source[j] == "\n":
+                    line += 1
+                j += 1
+            tokens.append(Token("STR", source[i:j], start_line))
+            i = j
+            continue
+
+        # Char literal
+        if ch == "'":
+            start_line = line
+            j = i + 1
+            while j < n:
+                if source[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if source[j] == "'":
+                    j += 1
+                    break
+                j += 1
+            tokens.append(Token("CHAR", source[i:j], start_line))
+            i = j
+            continue
+
+        # Identifier
+        if ch.isalpha() or ch == "_":
+            j = i + 1
+            while j < n and (source[j].isalnum() or source[j] == "_"):
+                j += 1
+            tokens.append(Token("IDENT", source[i:j], line))
+            i = j
+            continue
+
+        # Number
+        if ch.isdigit():
+            j = i + 1
+            while j < n and (source[j].isalnum() or source[j] in "._"):
+                j += 1
+            tokens.append(Token("NUM", source[i:j], line))
+            i = j
+            continue
+
+        # Two-char operator
+        if i + 1 < n and source[i : i + 2] in two_char_ops:
+            tokens.append(Token("OP", source[i : i + 2], line))
+            i += 2
+            continue
+
+        # Single-char punct / operator
+        kind = "PUNCT" if ch in "(){}[];,:" else "OP"
+        tokens.append(Token(kind, ch, line))
+        i += 1
+
+    return tokens
+
+
+def _tokens_to_text(toks: list[Token]) -> str:
+    if not toks:
+        return ""
+    out: list[str] = []
+    no_space_before = {")", "]", ";", ",", ".", "->", "::", "++", "--"}
+    no_space_after = {"(", "[", ".", "->", "::", "!", "~"}
+    for idx, tok in enumerate(toks):
+        if idx > 0:
+            prev = toks[idx - 1]
+            if tok.value not in no_space_before and prev.value not in no_space_after:
+                # Avoid space between function name and '('
+                if not (tok.value == "(" and prev.kind == "IDENT" and prev.value not in _CONTROL_KEYWORDS):
+                    out.append(" ")
+        out.append(tok.value)
+    return "".join(out)
+
+
+def _find_matching(tokens: list[Token], start: int, open_ch: str, close_ch: str) -> int:
+    depth = 0
+    for idx in range(start, len(tokens)):
+        v = tokens[idx].value
+        if v == open_ch:
+            depth += 1
+        elif v == close_ch:
+            depth -= 1
+            if depth == 0:
+                return idx
+    return len(tokens) - 1
+
+
+def _parse_params(param_tokens: list[Token]) -> list[tuple[str, str]]:
+    if not param_tokens:
+        return []
+    if len(param_tokens) == 1 and param_tokens[0].value == "void":
+        return []
+    params: list[tuple[str, str]] = []
+    groups: list[list[Token]] = []
+    cur: list[Token] = []
+    depth = 0
+    for tok in param_tokens:
+        if tok.value in ("(", "<", "["):
+            depth += 1
+        elif tok.value in (")", ">", "]"):
+            depth = max(0, depth - 1)
+        if tok.value == "," and depth == 0:
+            groups.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        groups.append(cur)
+
+    for grp in groups:
+        # Strip default value `= ...`
+        clean: list[Token] = []
+        for t in grp:
+            if t.value == "=":
+                break
+            clean.append(t)
+        # Strip array brackets `[]`
+        no_arr = [t for t in clean if t.value not in ("[", "]")]
+        if not no_arr:
+            continue
+        ident_indices = [i for i, t in enumerate(no_arr) if t.kind == "IDENT"]
+        if not ident_indices:
+            continue
+        name_idx = ident_indices[-1]
+        pname = no_arr[name_idx].value
+        ptype = _tokens_to_text(no_arr[:name_idx])
+        params.append((ptype, pname))
+    return params
+
+
+def _parse_block_stmts(tokens: list[Token], start: int, end: int) -> list[Any]:
+    stmts: list[Any] = []
+    i = start
+    while i < end:
+        tok = tokens[i]
+        if tok.value == ";":
+            i += 1
+            continue
+
+        if tok.value == "{":
+            close = _find_matching(tokens, i, "{", "}")
+            stmts.append(BlockStmt(stmts=_parse_block_stmts(tokens, i + 1, close), line=tok.line))
+            i = close + 1
+            continue
+
+        if tok.kind == "IDENT" and tok.value == "if" and i + 1 < end and tokens[i + 1].value == "(":
+            cond_end = _find_matching(tokens, i + 1, "(", ")")
+            cond_toks = tokens[i + 2 : cond_end]
+            body_start = cond_end + 1
+            then_body, next_i = _parse_single_or_block(tokens, body_start, end)
+            else_body: list[Any] = []
+            if next_i < end and tokens[next_i].kind == "IDENT" and tokens[next_i].value == "else":
+                else_body, next_i = _parse_single_or_block(tokens, next_i + 1, end)
+            stmts.append(
+                IfStmt(
+                    cond_tokens=cond_toks,
+                    cond_text=_tokens_to_text(cond_toks),
+                    then_body=then_body,
+                    else_body=else_body,
+                    line=tok.line,
+                )
+            )
+            i = next_i
+            continue
+
+        if tok.kind == "IDENT" and tok.value in ("for", "while") and i + 1 < end and tokens[i + 1].value == "(":
+            hdr_end = _find_matching(tokens, i + 1, "(", ")")
+            hdr_toks = tokens[i + 2 : hdr_end]
+            body, next_i = _parse_single_or_block(tokens, hdr_end + 1, end)
+            stmts.append(
+                LoopStmt(
+                    kind=tok.value,
+                    header_tokens=hdr_toks,
+                    header_text=_tokens_to_text(hdr_toks),
+                    body=body,
+                    line=tok.line,
+                )
+            )
+            i = next_i
+            continue
+
+        if tok.kind == "IDENT" and tok.value == "return":
+            j = i + 1
+            while j < end and tokens[j].value != ";":
+                j += 1
+            expr_toks = tokens[i + 1 : j]
+            stmts.append(ReturnStmt(tokens=expr_toks, expr=_tokens_to_text(expr_toks), line=tok.line))
+            i = j + 1
+            continue
+
+        # Simple statement up to ';' (respecting nested parens/braces)
+        j = i
+        pdepth = 0
+        bdepth = 0
+        while j < end:
+            v = tokens[j].value
+            if v == "(":
+                pdepth += 1
+            elif v == ")":
+                pdepth = max(0, pdepth - 1)
+            elif v == "{":
+                bdepth += 1
+            elif v == "}":
+                bdepth = max(0, bdepth - 1)
+            elif v == ";" and pdepth == 0 and bdepth == 0:
+                break
+            j += 1
+        stmt_toks = tokens[i:j]
+        if stmt_toks:
+            stmts.append(SimpleStmt(tokens=stmt_toks, text=_tokens_to_text(stmt_toks), line=stmt_toks[0].line))
+        i = j + 1
+
+    return stmts
+
+
+def _parse_single_or_block(tokens: list[Token], start: int, end: int) -> tuple[list[Any], int]:
+    if start >= end:
+        return [], start
+    if tokens[start].value == "{":
+        close = _find_matching(tokens, start, "{", "}")
+        return _parse_block_stmts(tokens, start + 1, close), close + 1
+    # Single statement (could be return, nested if, or simple stmt)
+    if tokens[start].kind == "IDENT" and tokens[start].value == "if":
+        sub = _parse_block_stmts(tokens, start, min(end, start + 1))
+        # Fall back to scanning until end of single if
+        cond_end = _find_matching(tokens, start + 1, "(", ")") if start + 1 < end and tokens[start + 1].value == "(" else start
+        then_b, nxt = _parse_single_or_block(tokens, cond_end + 1, end)
+        else_b: list[Any] = []
+        if nxt < end and tokens[nxt].kind == "IDENT" and tokens[nxt].value == "else":
+            else_b, nxt = _parse_single_or_block(tokens, nxt + 1, end)
+        return [
+            IfStmt(
+                cond_tokens=tokens[start + 2 : cond_end],
+                cond_text=_tokens_to_text(tokens[start + 2 : cond_end]),
+                then_body=then_b,
+                else_body=else_b,
+                line=tokens[start].line,
+            )
+        ], nxt
+    j = start
+    while j < end and tokens[j].value != ";":
+        j += 1
+    if tokens[start].kind == "IDENT" and tokens[start].value == "return":
+        expr_toks = tokens[start + 1 : j]
+        return [ReturnStmt(tokens=expr_toks, expr=_tokens_to_text(expr_toks), line=tokens[start].line)], j + 1
+    stmt_toks = tokens[start:j]
+    return ([SimpleStmt(tokens=stmt_toks, text=_tokens_to_text(stmt_toks), line=stmt_toks[0].line)] if stmt_toks else []), j + 1
+
+
+def extract_functions(tokens: list[Token]) -> list[CppFunction]:
+    """Extract function definitions and their structured AST bodies from C/C++ tokens."""
+    functions: list[CppFunction] = []
+    n = len(tokens)
+    i = 0
+
+    while i < n:
+        tok = tokens[i]
+        # Look for `IDENT ( ... ) [qualifiers] { ... }`
+        if tok.kind == "IDENT" and tok.value not in _CONTROL_KEYWORDS and i + 1 < n and tokens[i + 1].value == "(":
+            # Ensure this isn't a member call `a.foo()` or `a->foo()`
+            if i > 0 and tokens[i - 1].value in (".", "->"):
+                i += 1
+                continue
+            paren_end = _find_matching(tokens, i + 1, "(", ")")
+            j = paren_end + 1
+            # Skip C++ qualifiers: const, noexcept, override, final, throw(...), -> RetType, : init(...)
+            while j < n and tokens[j].value not in ("{", ";"):
+                if tokens[j].value == "(":
+                    j = _find_matching(tokens, j, "(", ")") + 1
+                else:
+                    j += 1
+            if j < n and tokens[j].value == "{":
+                body_end = _find_matching(tokens, j, "{", "}")
+                params = _parse_params(tokens[i + 2 : paren_end])
+                body = _parse_block_stmts(tokens, j + 1, body_end)
+                functions.append(
+                    CppFunction(
+                        name=tok.value,
+                        params=params,
+                        body=body,
+                        start_line=tok.line,
+                        end_line=tokens[body_end].line,
+                    )
+                )
+                i = body_end + 1
+                continue
+        i += 1
+
+    return functions
+
+
+# ---------------------------------------------------------------------------
+# Call & Expression Helpers
+# ---------------------------------------------------------------------------
+def _extract_calls(tokens: list[Token]) -> list[tuple[str, list[list[Token]], int]]:
+    """Extract (func_name, [arg_token_lists], line) for every call expression in tokens."""
+    calls: list[tuple[str, list[list[Token]], int]] = []
+    n = len(tokens)
+    for i, tok in enumerate(tokens):
+        if tok.kind == "IDENT" and tok.value not in _CONTROL_KEYWORDS and i + 1 < n and tokens[i + 1].value == "(":
+            end_p = _find_matching(tokens, i + 1, "(", ")")
+            args: list[list[Token]] = []
+            cur: list[Token] = []
+            depth = 0
+            for t in tokens[i + 2 : end_p]:
+                if t.value in ("(", "[", "{"):
+                    depth += 1
+                elif t.value in (")", "]", "}"):
+                    depth = max(0, depth - 1)
+                if t.value == "," and depth == 0:
+                    args.append(cur)
+                    cur = []
+                else:
+                    cur.append(t)
+            if cur:
+                args.append(cur)
+            calls.append((tok.value, args, tok.line))
+    return calls
+
+
+def _eval_int_const(tokens: list[Token], macros: dict[str, int], array_sizes: dict[str, int]) -> int | None:
+    """Evaluate simple constant integer expressions (literals, macros, sizeof(buf), +/-)."""
+    if not tokens:
+        return None
+    text = _tokens_to_text(tokens).strip()
+    # Handle sizeof(var) or sizeof(var) - k or sizeof(var) + k
+    m_sizeof = re.match(r"^sizeof\s*\(\s*([A-Za-z_]\w*)\s*\)(?:\s*([+-])\s*(\d+))?$", text)
+    if m_sizeof:
+        var = m_sizeof.group(1)
+        if var in array_sizes:
+            val = array_sizes[var]
+            if m_sizeof.group(2) == "-":
+                val -= int(m_sizeof.group(3))
+            elif m_sizeof.group(2) == "+":
+                val += int(m_sizeof.group(3))
+            return val
+    if len(tokens) == 1:
+        t = tokens[0]
+        if t.kind == "NUM":
+            try:
+                return int(t.value.rstrip("uUlL"), 0)
+            except ValueError:
+                return None
+        if t.kind == "IDENT" and t.value in macros:
+            return macros[t.value]
+    # Simple `A + B` or `A - B`
+    if len(tokens) == 3 and tokens[1].value in ("+", "-"):
+        a = _eval_int_const([tokens[0]], macros, array_sizes)
+        b = _eval_int_const([tokens[2]], macros, array_sizes)
+        if a is not None and b is not None:
+            return a + b if tokens[1].value == "+" else a - b
+    return None
+
+
+def _branch_always_exits(stmts: list[Any]) -> bool:
+    for st in stmts:
+        if isinstance(st, ReturnStmt):
+            return True
+        if isinstance(st, SimpleStmt) and st.tokens:
+            first = st.tokens[0].value
+            if first in ("goto", "break", "continue") or first in ("exit", "abort"):
+                return True
+        if isinstance(st, BlockStmt) and _branch_always_exits(st.stmts):
+            return True
+    return False
+
+
+def _idents_in(tokens: list[Token]) -> set[str]:
+    return {t.value for t in tokens if t.kind == "IDENT"}
+
+
+def _assigned_lhs(stmt: SimpleStmt) -> tuple[str | None, list[Token]]:
+    """If stmt is a declaration/assignment `... var = rhs`, return (var, rhs_tokens)."""
+    toks = stmt.tokens
+    depth = 0
+    for idx, t in enumerate(toks):
+        if t.value in ("(", "[", "{"):
+            depth += 1
+        elif t.value in (")", "]", "}"):
+            depth = max(0, depth - 1)
+        elif t.value == "=" and depth == 0:
+            lhs = toks[:idx]
+            rhs = toks[idx + 1 :]
+            # Skip dereference `*out = ...` or array `buf[i] = ...`
+            if any(x.value in ("[", "->") for x in lhs):
+                return None, rhs
+            if lhs and lhs[0].value == "*":
+                return None, rhs
+            idents = [x.value for x in lhs if x.kind == "IDENT"]
+            return (idents[-1] if idents else None), rhs
+    return None, []
+
+
+def _deref_or_used_vars(tokens: list[Token]) -> set[str]:
+    """Identify pointer variables dereferenced (`*p`, `p->x`, `p[i]`) or passed to calls."""
+    used: set[str] = set()
+    n = len(tokens)
+    for i, t in enumerate(tokens):
+        if t.kind != "IDENT":
+            continue
+        if i > 0 and tokens[i - 1].value == "*":
+            used.add(t.value)
+        if i + 1 < n and tokens[i + 1].value in ("->", "["):
+            used.add(t.value)
+    for fname, args, _ in _extract_calls(tokens):
+        if fname in _FREE_FUNCS:
+            continue
+        for arg in args:
+            for t in arg:
+                if t.kind == "IDENT":
+                    used.add(t.value)
+    return used
+
+
+def _freed_vars_in_stmt(stmt: SimpleStmt) -> list[str]:
+    """Return variable names freed via `free(p)` or `delete p` / `delete[] p`."""
+    freed: list[str] = []
+    for fname, args, _ in _extract_calls(stmt.tokens):
+        if fname in _FREE_FUNCS and args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
+            freed.append(args[0][0].value)
+    toks = stmt.tokens
+    for i, t in enumerate(toks):
+        if t.kind == "IDENT" and t.value == "delete":
+            j = i + 1
+            if j + 1 < len(toks) and toks[j].value == "[" and toks[j + 1].value == "]":
+                j += 2
+            if j < len(toks) and toks[j].kind == "IDENT":
+                freed.append(toks[j].value)
+    return freed
+
+
+# ---------------------------------------------------------------------------
+# Five High-Precision C/C++ Analyzers
+# ---------------------------------------------------------------------------
+class _CppAnalyzer:
+    def __init__(self, rel_path: str, source_lines: list[str], macros: dict[str, int]) -> None:
+        self.rel_path = rel_path
+        self.source_lines = source_lines
+        self.macros = macros
+        self.findings: list[Finding] = []
+        self._seen_keys: set[tuple[str, int]] = set()
+
+    def _snippet(self, lineno: int) -> str:
+        if 1 <= lineno <= len(self.source_lines):
+            return self.source_lines[lineno - 1].strip()
+        return ""
+
+    def _emit(
+        self,
+        *,
+        rule_id: str,
+        title: str,
+        cwes: list[str],
+        severity: Severity,
+        confidence: float,
+        lineno: int,
+        symbol: str,
+        summary: str,
+        remediation: str,
+        trace: list[tuple[int, str]],
+    ) -> None:
+        key = (rule_id, lineno)
+        if key in self._seen_keys:
+            return
+        self._seen_keys.add(key)
+        snippet = self._snippet(lineno)
+        fp = compute_fingerprint(rule_id, self.rel_path, f"{symbol}|{snippet}")
+        trace_steps = tuple(
+            {"path": self.rel_path, "line": ln, "message": msg} for ln, msg in trace
+        )
+        self.findings.append(
+            Finding(
+                rule_id=rule_id,
+                title=title,
+                cwe=cwes,
+                engines=["sast"],
+                severity=severity,
+                confidence=confidence,
+                location=Location(
+                    kind="source",
+                    path=self.rel_path,
+                    start_line=lineno,
+                    end_line=lineno,
+                    symbol=symbol,
+                ),
+                evidence=[
+                    Evidence(
+                        engine="sast",
+                        summary=summary,
+                        snippet=snippet,
+                        trace=trace_steps,
+                    )
+                ],
+                remediation=Remediation(summary=remediation, rotate_first=False),
+                fingerprint=fp,
+            )
+        )
+
+    def analyze_function(self, fn: CppFunction) -> None:
+        self._analyze_int_overflow_and_bounds(fn)
+        self._analyze_lifetime_uaf_double_free(fn)
+        self._analyze_resource_leaks(fn)
+        self._analyze_unsafe_apis_and_format(fn)
+
+    # --- Analyzer 1 (CWE-190 / CWE-122) & Analyzer 2 (CWE-787 / CWE-121) ---
+    def _analyze_int_overflow_and_bounds(self, fn: CppFunction) -> None:
+        # Track tainted size variables (param_name -> source_line)
+        tainted_sizes: dict[str, int] = {pname: fn.start_line for _, pname in fn.params}
+        # Track overflowed arithmetic expressions: var -> (source_line, arith_line, expr_text)
+        overflow_vars: dict[str, tuple[int, int, str]] = {}
+        guarded_vars: set[str] = set()
+        # Track stack array bounds: var -> (decl_line, size)
+        stack_arrays: dict[str, tuple[int, int]] = {}
+
+        def walk(stmts: list[Any]) -> None:
+            for st in stmts:
+                if isinstance(st, BlockStmt):
+                    walk(st.stmts)
+                elif isinstance(st, IfStmt):
+                    # Detect overflow / upper-bound guard in condition
+                    cond = st.cond_text
+                    if _OVERFLOW_GUARD_PAT.search(cond) or re.search(r"(?:>|>=|<|<=)", cond):
+                        cond_ids = _idents_in(st.cond_tokens)
+                        # If guard checks upper bound or exits on > / >=, mark checked vars guarded
+                        if _OVERFLOW_GUARD_PAT.search(cond) or (
+                            re.search(r"(?:>|>=)", cond) and _branch_always_exits(st.then_body)
+                        ):
+                            guarded_vars.update(cond_ids)
+                        elif re.search(r"(?:<|<=)", cond):
+                            # Inside then_body, checked vars are bounded
+                            saved = set(guarded_vars)
+                            guarded_vars.update(cond_ids)
+                            walk(st.then_body)
+                            guarded_vars.clear()
+                            guarded_vars.update(saved)
+                            walk(st.else_body)
+                            continue
+                    walk(st.then_body)
+                    walk(st.else_body)
+                elif isinstance(st, LoopStmt):
+                    # Analyzer 2b: Loop off-by-one `for (...; i <= N; ...)` writing `buf[i]`
+                    if st.kind == "for":
+                        m_le = re.search(r";\s*([A-Za-z_]\w*)\s*<=\s*([A-Za-z0-9_]+)\s*;", st.header_text)
+                        if m_le:
+                            idx_var, bound_raw = m_le.group(1), m_le.group(2)
+                            bound_val = (
+                                int(bound_raw, 0)
+                                if bound_raw.isdigit()
+                                else self.macros.get(bound_raw)
+                            )
+                            if bound_val is not None:
+                                body_text = " ".join(
+                                    s.text for s in _flatten_simple(st.body)
+                                )
+                                for arr_name, (decl_line, arr_size) in stack_arrays.items():
+                                    if bound_val >= arr_size and re.search(
+                                        rf"\b{re.escape(arr_name)}\s*\[\s*{re.escape(idx_var)}\s*\]\s*=",
+                                        body_text,
+                                    ):
+                                        self._emit(
+                                            rule_id="sast.cpp.cwe-787.buffer-overflow",
+                                            title=f"Off-by-one stack buffer write on '{arr_name}[{arr_size}]'",
+                                            cwes=["CWE-787", "CWE-121"],
+                                            severity=Severity.CRITICAL,
+                                            confidence=0.95,
+                                            lineno=st.line,
+                                            symbol=fn.name,
+                                            summary=f"Loop condition '{idx_var} <= {bound_raw}' writes past end of '{arr_name}[{arr_size}]'.",
+                                            remediation=f"Use strict bound '{idx_var} < {arr_size}' (or sizeof({arr_name})).",
+                                            trace=[
+                                                (decl_line, f"Stack buffer '{arr_name}[{arr_size}]' declared"),
+                                                (st.line, f"Loop writes '{arr_name}[{idx_var}]' up to index {bound_val} (out of bounds)"),
+                                            ],
+                                        )
+                    walk(st.body)
+                elif isinstance(st, (SimpleStmt, ReturnStmt)):
+                    if isinstance(st, SimpleStmt):
+                        # Stack array declaration: `char buf[64]` or `uint8_t buf[BUF_SIZE]`
+                        m_arr = re.search(
+                            r"\b(?:char|unsigned\s+char|signed\s+char|uint8_t|int8_t|byte|int|short|long|size_t)\s+([A-Za-z_]\w*)\s*\[\s*([A-Za-z0-9_]+)\s*\]",
+                            st.text,
+                        )
+                        if m_arr:
+                            arr_name, sz_raw = m_arr.group(1), m_arr.group(2)
+                            sz_val = (
+                                int(sz_raw, 0)
+                                if sz_raw.isdigit()
+                                else self.macros.get(sz_raw)
+                            )
+                            if sz_val is not None and sz_val > 0:
+                                stack_arrays[arr_name] = (st.line, sz_val)
+
+                        # Track tainted size assignments & arithmetic overflow propagation
+                        lhs, rhs = _assigned_lhs(st)
+                        if lhs and rhs:
+                            rhs_ids = _idents_in(rhs)
+                            rhs_calls = {c[0] for c in _extract_calls(rhs)}
+                            if rhs_calls & _UNTRUSTED_LEN_FUNCS:
+                                tainted_sizes[lhs] = st.line
+                            elif rhs_ids & set(tainted_sizes.keys()):
+                                has_arith = any(t.value in ("+", "*", "<<") for t in rhs)
+                                src_var = next(iter(rhs_ids & set(tainted_sizes.keys())))
+                                if has_arith and src_var not in guarded_vars:
+                                    overflow_vars[lhs] = (
+                                        tainted_sizes[src_var],
+                                        st.line,
+                                        _tokens_to_text(rhs),
+                                    )
+                                tainted_sizes[lhs] = tainted_sizes[src_var]
+
+                    # Inspect function calls for CWE-190 alloc/copy and CWE-787 bounded buffer write
+                    arr_map = {k: v[1] for k, v in stack_arrays.items()}
+                    for fname, args, cline in _extract_calls(st.tokens):
+                        # Analyzer 1: Tainted integer overflow -> malloc/realloc/memcpy/memmove/strncpy
+                        if fname in ("malloc", "realloc", "memcpy", "memmove", "strncpy"):
+                            size_arg_idx = 0 if fname == "malloc" else (1 if fname == "realloc" else 2)
+                            if size_arg_idx < len(args):
+                                size_toks = args[size_arg_idx]
+                                size_ids = _idents_in(size_toks)
+                                # Case A: previously computed overflow variable
+                                ov_hit = size_ids & set(overflow_vars.keys())
+                                if ov_hit and not (size_ids & guarded_vars):
+                                    vname = next(iter(ov_hit))
+                                    src_ln, arith_ln, expr_txt = overflow_vars[vname]
+                                    self._emit(
+                                        rule_id="sast.cpp.cwe-190.int-overflow-alloc",
+                                        title=f"Integer overflow in '{vname}' flowing into {fname}()",
+                                        cwes=["CWE-190", "CWE-122"],
+                                        severity=Severity.CRITICAL,
+                                        confidence=0.92,
+                                        lineno=cline,
+                                        symbol=fn.name,
+                                        summary=f"Unchecked arithmetic '{expr_txt}' on tainted length flows into {fname}().",
+                                        remediation="Validate integer arithmetic against SIZE_MAX (or use __builtin_mul_overflow / calloc) before allocation or copy.",
+                                        trace=[
+                                            (src_ln, f"Tainted size enters function '{fn.name}'"),
+                                            (arith_ln, f"Unchecked arithmetic computes '{vname} = {expr_txt}'"),
+                                            (cline, f"Overflow-prone '{vname}' passed to {fname}()"),
+                                        ],
+                                    )
+                                # Case B: inline arithmetic on tainted variable inside malloc(n * sizeof(...)) or malloc(len + 1)
+                                elif (
+                                    (size_ids & set(tainted_sizes.keys()))
+                                    and not (size_ids & guarded_vars)
+                                    and any(t.value in ("+", "*", "<<") for t in size_toks)
+                                ):
+                                    tvar = next(iter(size_ids & set(tainted_sizes.keys())))
+                                    src_ln = tainted_sizes[tvar]
+                                    expr_txt = _tokens_to_text(size_toks)
+                                    self._emit(
+                                        rule_id="sast.cpp.cwe-190.int-overflow-alloc",
+                                        title=f"Unchecked integer arithmetic '{expr_txt}' passed to {fname}()",
+                                        cwes=["CWE-190", "CWE-122"],
+                                        severity=Severity.CRITICAL,
+                                        confidence=0.91,
+                                        lineno=cline,
+                                        symbol=fn.name,
+                                        summary=f"Tainted size '{tvar}' undergoes unchecked arithmetic '{expr_txt}' directly inside {fname}().",
+                                        remediation="Check for integer wraparound against SIZE_MAX before calling malloc/memcpy.",
+                                        trace=[
+                                            (src_ln, f"Tainted size '{tvar}' enters '{fn.name}'"),
+                                            (cline, f"Unchecked arithmetic '{expr_txt}' passed directly to {fname}()"),
+                                        ],
+                                    )
+
+                        # Analyzer 2a: Bounded stack buffer write (`memcpy(buf, src, 128)` where buf is `char buf[64]`)
+                        if fname in ("memcpy", "memmove", "strncpy", "snprintf", "read", "recv"):
+                            buf_idx = 1 if fname in ("read", "recv") else 0
+                            sz_idx = 1 if fname == "snprintf" else 2
+                            if buf_idx < len(args) and sz_idx < len(args):
+                                buf_toks = args[buf_idx]
+                                if len(buf_toks) == 1 and buf_toks[0].kind == "IDENT":
+                                    bname = buf_toks[0].value
+                                    if bname in stack_arrays:
+                                        decl_ln, cap = stack_arrays[bname]
+                                        write_sz = _eval_int_const(args[sz_idx], self.macros, arr_map)
+                                        if write_sz is not None and write_sz > cap:
+                                            self._emit(
+                                                rule_id="sast.cpp.cwe-787.buffer-overflow",
+                                                title=f"Out-of-bounds stack write to '{bname}[{cap}]' via {fname}()",
+                                                cwes=["CWE-787", "CWE-121"],
+                                                severity=Severity.CRITICAL,
+                                                confidence=0.96,
+                                                lineno=cline,
+                                                symbol=fn.name,
+                                                summary=f"{fname}() writes {write_sz} bytes into '{bname}' of capacity {cap} bytes.",
+                                                remediation=f"Bound write size to sizeof({bname}) (or sizeof({bname}) - 1 for NUL-terminated strings).",
+                                                trace=[
+                                                    (decl_ln, f"Stack buffer '{bname}[{cap}]' declared"),
+                                                    (cline, f"{fname}() writes {write_sz} bytes (> {cap}) into '{bname}'"),
+                                                ],
+                                            )
+
+        walk(fn.body)
+
+    # --- Analyzer 3: Lifetime / Use-After-Free (CWE-416) & Double-Free (CWE-415) ---
+    def _analyze_lifetime_uaf_double_free(self, fn: CppFunction) -> None:
+        # state[var] = (status, alloc_line, free_line)
+        # status in {"ALLOCATED", "FREED", "NULLIFIED"}
+        state: dict[str, tuple[str, int, int]] = {}
+        raii_vars: set[str] = set()
+
+        def walk(stmts: list[Any], cur_state: dict[str, tuple[str, int, int]]) -> dict[str, tuple[str, int, int]]:
+            st_map = dict(cur_state)
+            for st in stmts:
+                if isinstance(st, BlockStmt):
+                    st_map = walk(st.stmts, st_map)
+                elif isinstance(st, IfStmt):
+                    then_state = walk(st.then_body, st_map)
+                    else_state = walk(st.else_body, st_map)
+                    then_exits = _branch_always_exits(st.then_body)
+                    else_exits = _branch_always_exits(st.else_body)
+                    if then_exits and not else_exits:
+                        # Fall-through comes only from else / skipping then
+                        st_map = else_state if st.else_body else st_map
+                    elif else_exits and not then_exits:
+                        st_map = then_state
+                    elif not then_exits and not else_exits:
+                        # Merge: if freed in BOTH branches (or freed in then with no else), propagate conservatively
+                        for var in set(then_state) | set(else_state):
+                            t_val = then_state.get(var)
+                            e_val = else_state.get(var)
+                            if t_val and t_val[0] == "FREED" and (not st.else_body or (e_val and e_val[0] == "FREED")):
+                                st_map[var] = t_val
+                            elif t_val and e_val and t_val[0] == e_val[0]:
+                                st_map[var] = t_val
+                elif isinstance(st, LoopStmt):
+                    walk(st.body, st_map)
+                elif isinstance(st, ReturnStmt):
+                    used = _deref_or_used_vars(st.tokens) | _idents_in(st.tokens)
+                    for var in used:
+                        if var in st_map and st_map[var][0] == "FREED":
+                            _, alloc_ln, free_ln = st_map[var]
+                            self._emit(
+                                rule_id="sast.cpp.cwe-416.use-after-free",
+                                title=f"Returning freed pointer '{var}' (Use-After-Free)",
+                                cwes=["CWE-416"],
+                                severity=Severity.CRITICAL,
+                                confidence=0.94,
+                                lineno=st.line,
+                                symbol=fn.name,
+                                summary=f"Pointer '{var}' freed at line {free_ln} is returned at line {st.line}.",
+                                remediation=f"Set '{var} = NULL/nullptr' after release and do not return or dereference freed memory.",
+                                trace=[
+                                    (alloc_ln, f"Pointer '{var}' initialized/allocated"),
+                                    (free_ln, f"Pointer '{var}' released"),
+                                    (st.line, f"Freed pointer '{var}' returned"),
+                                ],
+                            )
+                elif isinstance(st, SimpleStmt):
+                    if _RAII_PAT.search(st.text):
+                        lhs, _ = _assigned_lhs(st)
+                        if lhs:
+                            raii_vars.add(lhs)
+                        continue
+
+                    # 1. Check for free / delete
+                    for fvar in _freed_vars_in_stmt(st):
+                        if fvar in raii_vars:
+                            continue
+                        prev = st_map.get(fvar)
+                        if prev and prev[0] == "FREED":
+                            _, alloc_ln, first_free_ln = prev
+                            self._emit(
+                                rule_id="sast.cpp.cwe-415.double-free",
+                                title=f"Double-Free of pointer '{fvar}'",
+                                cwes=["CWE-415"],
+                                severity=Severity.CRITICAL,
+                                confidence=0.96,
+                                lineno=st.line,
+                                symbol=fn.name,
+                                summary=f"Pointer '{fvar}' freed at line {first_free_ln} is freed again at line {st.line} without reassignment.",
+                                remediation=f"Set '{fvar} = NULL/nullptr' immediately after freeing, or use RAII (std::unique_ptr).",
+                                trace=[
+                                    (alloc_ln, f"Pointer '{fvar}' allocated/acquired"),
+                                    (first_free_ln, f"First free/delete of '{fvar}'"),
+                                    (st.line, f"Second free/delete of '{fvar}' (Double-Free)"),
+                                ],
+                            )
+                        else:
+                            alloc_ln = prev[1] if prev else fn.start_line
+                            st_map[fvar] = ("FREED", alloc_ln, st.line)
+
+                    # 2. Check for assignment / nullification / reallocation
+                    lhs, rhs = _assigned_lhs(st)
+                    if lhs and rhs:
+                        # Check if RHS uses a freed pointer first (excluding self-nullification)
+                        rhs_used = _deref_or_used_vars(rhs)
+                        for uvar in rhs_used:
+                            if uvar in st_map and st_map[uvar][0] == "FREED":
+                                _, alloc_ln, free_ln = st_map[uvar]
+                                self._emit(
+                                    rule_id="sast.cpp.cwe-416.use-after-free",
+                                    title=f"Use-After-Free of pointer '{uvar}'",
+                                    cwes=["CWE-416"],
+                                    severity=Severity.CRITICAL,
+                                    confidence=0.95,
+                                    lineno=st.line,
+                                    symbol=fn.name,
+                                    summary=f"Pointer '{uvar}' freed at line {free_ln} is accessed at line {st.line}.",
+                                    remediation=f"Set '{uvar} = NULL/nullptr' after free/delete and check before dereferencing.",
+                                    trace=[
+                                        (alloc_ln, f"Pointer '{uvar}' allocated"),
+                                        (free_ln, f"Pointer '{uvar}' freed"),
+                                        (st.line, f"Freed pointer '{uvar}' dereferenced/used"),
+                                    ],
+                                )
+                        rhs_txt = _tokens_to_text(rhs).strip()
+                        rhs_calls = {c[0] for c in _extract_calls(rhs)}
+                        if rhs_txt in ("NULL", "nullptr", "0", "(void *)0", "(void*)0"):
+                            st_map[lhs] = ("NULLIFIED", st.line, 0)
+                        elif (rhs_calls & _ALLOC_FUNCS) or any(t.value == "new" for t in rhs):
+                            st_map[lhs] = ("ALLOCATED", st.line, 0)
+                        elif lhs in st_map and st_map[lhs][0] == "FREED":
+                            st_map[lhs] = ("ALLOCATED", st.line, 0)
+                    else:
+                        # Non-assignment statement: check deref/call uses of freed pointers
+                        for uvar in _deref_or_used_vars(st.tokens):
+                            if uvar in st_map and st_map[uvar][0] == "FREED":
+                                _, alloc_ln, free_ln = st_map[uvar]
+                                self._emit(
+                                    rule_id="sast.cpp.cwe-416.use-after-free",
+                                    title=f"Use-After-Free of pointer '{uvar}'",
+                                    cwes=["CWE-416"],
+                                    severity=Severity.CRITICAL,
+                                    confidence=0.95,
+                                    lineno=st.line,
+                                    symbol=fn.name,
+                                    summary=f"Pointer '{uvar}' freed at line {free_ln} is dereferenced/used at line {st.line}.",
+                                    remediation=f"Set '{uvar} = NULL/nullptr' after free/delete and avoid post-free access.",
+                                    trace=[
+                                        (alloc_ln, f"Pointer '{uvar}' allocated"),
+                                        (free_ln, f"Pointer '{uvar}' freed"),
+                                        (st.line, f"Freed pointer '{uvar}' accessed"),
+                                    ],
+                                )
+            return st_map
+
+        walk(fn.body, state)
+
+    # --- Analyzer 4: Resource & Handle Leak on Early-Return Paths (CWE-404 / CWE-401 / CWE-775) ---
+    def _analyze_resource_leaks(self, fn: CppFunction) -> None:
+        # acquired[var] = (acquire_line, cwe, cleanup_funcs)
+        acquired: dict[str, tuple[int, str, set[str]]] = {}
+        released: set[str] = set()
+        escaped: set[str] = set()
+
+        # Pre-scan for escaping handles (returned directly or stored to out-param `*out = var`)
+        for st in _flatten_all(fn.body):
+            if isinstance(st, ReturnStmt):
+                escaped.update(_idents_in(st.tokens))
+            elif isinstance(st, SimpleStmt) and st.tokens:
+                if st.tokens[0].value == "*" and "=" in [t.value for t in st.tokens]:
+                    eq_idx = next(i for i, t in enumerate(st.tokens) if t.value == "=")
+                    escaped.update(_idents_in(st.tokens[eq_idx + 1 :]))
+
+        def _check_branch_for_early_return_leak(branch: list[Any], cond_ids: set[str]) -> None:
+            branch_released = set(released)
+            for st in branch:
+                if isinstance(st, SimpleStmt):
+                    for fname, args, _ in _extract_calls(st.tokens):
+                        if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
+                            var = args[0][0].value
+                            if var in acquired and fname in acquired[var][2]:
+                                branch_released.add(var)
+                    for fvar in _freed_vars_in_stmt(st):
+                        branch_released.add(fvar)
+                elif isinstance(st, ReturnStmt):
+                    ret_ids = _idents_in(st.tokens)
+                    for var, (acq_line, cwe, cleanup_set) in acquired.items():
+                        # Skip if this branch is the null-check for `var` itself (`if (!fp) return -1;`)
+                        if var in cond_ids:
+                            continue
+                        if var in branch_released or var in ret_ids or var in escaped:
+                            continue
+                        cleanup_name = "/".join(sorted(cleanup_set))
+                        self._emit(
+                            rule_id="sast.cpp.cwe-404.resource-leak",
+                            title=f"Resource/memory leak of '{var}' on early return path",
+                            cwes=["CWE-404", cwe],
+                            severity=Severity.HIGH,
+                            confidence=0.90,
+                            lineno=st.line,
+                            symbol=fn.name,
+                            summary=f"Handle/allocation '{var}' acquired at line {acq_line} is not released via {cleanup_name}() before early return at line {st.line}.",
+                            remediation=f"Call {cleanup_name}({var}) before returning on error paths (or use a goto cleanup label / C++ RAII).",
+                            trace=[
+                                (acq_line, f"Resource '{var}' acquired"),
+                                (st.line, f"Early return skips {cleanup_name}({var})"),
+                            ],
+                        )
+
+        for st in fn.body:
+            if isinstance(st, SimpleStmt):
+                if _RAII_PAT.search(st.text):
+                    continue
+                lhs, rhs = _assigned_lhs(st)
+                if lhs and rhs:
+                    rhs_calls = {c[0] for c in _extract_calls(rhs)}
+                    for acq_fn, (cwe, cleanups) in _RESOURCE_ACQUIRE_FUNCS.items():
+                        if acq_fn in rhs_calls:
+                            acquired[lhs] = (st.line, cwe, cleanups)
+                            released.discard(lhs)
+                            break
+                    if any(t.value == "new" for t in rhs):
+                        acquired[lhs] = (st.line, "CWE-401", {"delete"})
+                        released.discard(lhs)
+                for fname, args, _ in _extract_calls(st.tokens):
+                    if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
+                        var = args[0][0].value
+                        if var in acquired and fname in acquired[var][2]:
+                            released.add(var)
+                for fvar in _freed_vars_in_stmt(st):
+                    released.add(fvar)
+            elif isinstance(st, IfStmt):
+                cond_ids = _idents_in(st.cond_tokens)
+                _check_branch_for_early_return_leak(st.then_body, cond_ids)
+                if st.else_body:
+                    _check_branch_for_early_return_leak(st.else_body, cond_ids)
+
+    # --- Analyzer 5: AST-Accurate Format String, Unsafe API & Unchecked scanf ---
+    def _analyze_unsafe_apis_and_format(self, fn: CppFunction) -> None:
+        for st in _flatten_all(fn.body):
+            if not isinstance(st, (SimpleStmt, ReturnStmt)):
+                continue
+            for fname, args, cline in _extract_calls(st.tokens):
+                # 5a. Format string checks (AST-token accurate; never fires in comments/macros)
+                if fname in _FORMAT_SINK_ARG_INDEX:
+                    fidx = _FORMAT_SINK_ARG_INDEX[fname]
+                    if fidx < len(args) and args[fidx]:
+                        fmt_toks = args[fidx]
+                        is_literal = all(t.kind == "STR" for t in fmt_toks)
+                        if not is_literal:
+                            self._emit(
+                                rule_id="sast.cpp.cwe-134.format-string",
+                                title=f"Uncontrolled Format String in {fname}()",
+                                cwes=["CWE-134"],
+                                severity=Severity.HIGH,
+                                confidence=0.94,
+                                lineno=cline,
+                                symbol=fn.name,
+                                summary=f"Non-literal format string passed to {fname}().",
+                                remediation=f'Pass a constant format literal (e.g., {fname}("%s", msg)).',
+                                trace=[(cline, f"Non-literal format argument passed to {fname}()")],
+                            )
+
+                # 5b. Unchecked %s in scanf / sscanf / fscanf
+                if fname in _SCANF_FMT_ARG_INDEX:
+                    fidx = _SCANF_FMT_ARG_INDEX[fname]
+                    if fidx < len(args) and args[fidx] and args[fidx][0].kind == "STR":
+                        fmt_str = args[fidx][0].value
+                        if re.search(r"%(?!\d+)s", fmt_str):
+                            self._emit(
+                                rule_id="sast.cpp.cwe-676.unchecked-scanf",
+                                title=f"Unbounded '%s' format specifier in {fname}()",
+                                cwes=["CWE-676", "CWE-120"],
+                                severity=Severity.HIGH,
+                                confidence=0.93,
+                                lineno=cline,
+                                symbol=fn.name,
+                                summary=f"{fname}() uses '%s' without a maximum field width, enabling buffer overflow.",
+                                remediation="Specify an explicit maximum width matching buffer size minus 1 (e.g., '%63s') or use fgets().",
+                                trace=[(cline, f"Unbounded '%s' format string in {fname}()")],
+                            )
+
+                # 5c. Unsafe unbounded C APIs (gets, strcpy, strcat, sprintf)
+                if fname in _UNSAFE_API_FUNCS:
+                    cwe, desc, sev = _UNSAFE_API_FUNCS[fname]
+                    self._emit(
+                        rule_id="sast.cpp.cwe-242.unsafe-api",
+                        title=f"Unsafe unbounded C function {fname}()",
+                        cwes=[cwe],
+                        severity=sev,
+                        confidence=0.94,
+                        lineno=cline,
+                        symbol=fn.name,
+                        summary=desc,
+                        remediation="Use bounded alternatives (fgets, snprintf, strlcpy/strncpy with explicit NUL termination).",
+                        trace=[(cline, f"Unsafe unbounded call to {fname}()")],
+                    )
+
+
+def _flatten_simple(stmts: list[Any]) -> list[SimpleStmt]:
+    out: list[SimpleStmt] = []
+    for st in stmts:
+        if isinstance(st, SimpleStmt):
+            out.append(st)
+        elif isinstance(st, BlockStmt):
+            out.extend(_flatten_simple(st.stmts))
+        elif isinstance(st, IfStmt):
+            out.extend(_flatten_simple(st.then_body))
+            out.extend(_flatten_simple(st.else_body))
+        elif isinstance(st, LoopStmt):
+            out.extend(_flatten_simple(st.body))
+    return out
+
+
+def _flatten_all(stmts: list[Any]) -> list[Any]:
+    out: list[Any] = []
+    for st in stmts:
+        out.append(st)
+        if isinstance(st, BlockStmt):
+            out.extend(_flatten_all(st.stmts))
+        elif isinstance(st, IfStmt):
+            out.extend(_flatten_all(st.then_body))
+            out.extend(_flatten_all(st.else_body))
+        elif isinstance(st, LoopStmt):
+            out.extend(_flatten_all(st.body))
+    return out
+
+
+def scan_cpp_ast_file(file_path: Path, rel_path: str) -> tuple[list[Finding], str | None]:
+    """Parse and analyze a C/C++ source or header file using the C/C++ AST engine."""
+    if file_path.suffix.lower() not in CPP_EXTENSIONS:
+        return [], None
+    try:
+        source = file_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        return [], f"IO error reading {rel_path}: {exc}"
+
+    macros = _extract_macro_ints(source)
+    tokens = tokenize_cpp(source)
+    functions = extract_functions(tokens)
+
+    analyzer = _CppAnalyzer(
+        rel_path=rel_path,
+        source_lines=source.splitlines(),
+        macros=macros,
+    )
+    for fn in functions:
+        analyzer.analyze_function(fn)
+
+    return analyzer.findings, None

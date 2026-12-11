@@ -6,6 +6,7 @@ import ast
 from pathlib import Path
 import re
 
+from purpleguard.engines.cpp_ast import CPP_EXTENSIONS, scan_cpp_ast_file
 from purpleguard.engines.sast_multilang import scan_multilang_file
 from purpleguard.engines.taint import analyze_interprocedural_taint
 from purpleguard.models import (
@@ -603,7 +604,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
 class SASTEngine(SecurityEngine):
     engine_id = "sast"
     status = EngineStatus.READY
-    description = "Static Application Security Testing (Python AST + bounded taint, JS/TS, Go, Java, C/C++)"
+    description = "Static Application Security Testing (Python AST + taint, C/C++ AST + memory safety, JS/TS, Go, Java)"
 
     def run(self, context: ScanContext) -> EngineResult:
         findings: list[Finding] = []
@@ -617,9 +618,24 @@ class SASTEngine(SecurityEngine):
                 if root.is_file()
                 else file_path.resolve().relative_to(root).as_posix()
             )
-            if file_path.suffix.lower() != ".py":
+            suffix = file_path.suffix.lower()
+            if suffix != ".py":
+                ast_covered: set[tuple[str | None, int | None, str]] = set()
+                if suffix in CPP_EXTENSIONS:
+                    cpp_findings, cpp_err = scan_cpp_ast_file(file_path, rel_path)
+                    findings.extend(cpp_findings)
+                    if cpp_err:
+                        errors.append(cpp_err)
+                    for cf in cpp_findings:
+                        for cwe in cf.cwe:
+                            ast_covered.add((cf.location.path, cf.location.start_line, cwe))
+
                 ml_findings, ml_err = scan_multilang_file(file_path, rel_path)
-                findings.extend(ml_findings)
+                for mf in ml_findings:
+                    # Deduplicate against C/C++ AST findings on the same (path, line, CWE)
+                    if any((mf.location.path, mf.location.start_line, cwe) in ast_covered for cwe in mf.cwe):
+                        continue
+                    findings.append(mf)
                 if ml_err:
                     errors.append(ml_err)
                 continue

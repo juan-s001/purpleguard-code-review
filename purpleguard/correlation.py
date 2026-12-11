@@ -103,7 +103,9 @@ def _merge_findings(primary: Finding, secondary: Finding) -> Finding:
     for ev in secondary.evidence:
         key = (ev.engine, ev.summary, ev.snippet)
         if key not in existing_keys:
-            merged.evidence.append(Evidence(engine=ev.engine, summary=ev.summary, snippet=ev.snippet))
+            merged.evidence.append(
+                Evidence(engine=ev.engine, summary=ev.summary, snippet=ev.snippet, trace=ev.trace)
+            )
             existing_keys.add(key)
 
     # Preserve rotate_first if either requires it

@@ -135,27 +135,53 @@ def format_sarif(report: ScanReport) -> str:
                 "endLine": f.location.end_line or f.location.start_line,
             }
 
-        results.append(
-            {
-                "ruleId": f.rule_id,
-                "level": _SARIF_LEVEL[f.severity],
-                "message": {
-                    "text": f"{f.title} (severity={f.severity.value}, confidence={f.confidence}, status={f.status.value})"
-                },
-                "partialFingerprints": {"primaryLocationLineHash": f.fingerprint},
-                "locations": [{"physicalLocation": physical_location}],
-                "properties": {
-                    "id": f.id,
-                    "engines": f.engines,
-                    "cwe": f.cwe,
-                    "confidence": f.confidence,
-                    "risk_score": f.risk_score,
-                    "status": f.status.value,
-                    "baseline_state": f.baseline_state,
-                    "rotate_first": f.remediation.rotate_first,
-                },
-            }
-        )
+        result_obj: dict[str, Any] = {
+            "ruleId": f.rule_id,
+            "level": _SARIF_LEVEL[f.severity],
+            "message": {
+                "text": f"{f.title} (severity={f.severity.value}, confidence={f.confidence}, status={f.status.value})"
+            },
+            "partialFingerprints": {"primaryLocationLineHash": f.fingerprint},
+            "locations": [{"physicalLocation": physical_location}],
+            "properties": {
+                "id": f.id,
+                "engines": f.engines,
+                "cwe": f.cwe,
+                "confidence": f.confidence,
+                "risk_score": f.risk_score,
+                "status": f.status.value,
+                "baseline_state": f.baseline_state,
+                "rotate_first": f.remediation.rotate_first,
+            },
+        }
+
+        # Populate SARIF 2.1.0 codeFlows when multi-step Evidence traces are present
+        code_flows: list[dict[str, Any]] = []
+        for ev in f.evidence:
+            if not ev.trace:
+                continue
+            thread_locs: list[dict[str, Any]] = []
+            for step in ev.trace:
+                step_uri = str(step.get("path") or f.location.path or report.target)
+                step_line = int(step.get("line") or f.location.start_line or 1)
+                step_msg = str(step.get("message") or ev.summary)
+                thread_locs.append(
+                    {
+                        "location": {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": step_uri},
+                                "region": {"startLine": step_line},
+                            },
+                            "message": {"text": step_msg},
+                        }
+                    }
+                )
+            if thread_locs:
+                code_flows.append({"threadFlows": [{"locations": thread_locs}]})
+        if code_flows:
+            result_obj["codeFlows"] = code_flows
+
+        results.append(result_obj)
 
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

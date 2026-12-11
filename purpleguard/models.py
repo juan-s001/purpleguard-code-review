@@ -81,6 +81,7 @@ class Evidence:
     engine: str
     summary: str
     snippet: str | None = None
+    trace: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -89,6 +90,8 @@ class Evidence:
         }
         if self.snippet is not None:
             data["snippet"] = self.snippet
+        if self.trace:
+            data["trace"] = [dict(step) for step in self.trace]
         return data
 
 
