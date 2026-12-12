@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -109,6 +111,17 @@ class TestPhase3CIGateAndReporters(unittest.TestCase):
 
             rc = pg_cli(["ci-comment", "--report", str(rep), "--platform", "github", "--dry-run"])
             self.assertEqual(rc, EXIT_PASS)
+
+            # Verify standalone adapter script works without pip install
+            adapter = REPO_ROOT / "adapters" / "ci" / "post_mr_findings.py"
+            proc = subprocess.run(
+                [sys.executable, str(adapter), "--report", str(rep), "--platform", "gitlab", "--dry-run"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, EXIT_PASS, proc.stderr)
+            self.assertEqual(json.loads(proc.stdout)["summary"]["create"], 1)
 
     def test_turnkey_ci_templates_exist_and_reference_deterministic_gate(self) -> None:
         gl_tpl = REPO_ROOT / "templates" / "gitlab" / "purpleguard-sast.gitlab-ci.yml"
