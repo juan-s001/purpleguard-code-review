@@ -2,77 +2,71 @@
 
 ![purpleguard-code-review hero](docs/images/hero.svg)
 
-**PurpleGuard (code-review)** — Local-first deterministic AppSec (SAST, Secrets, IaC) + thorough, model-agnostic code review in one CLI.
+**Local-first deterministic AppSec (7 engines) + portable, model-agnostic code review in one zero-dependency Python CLI.**
 
-One review standard, one output format, and the model behind it is swappable: Muse, Gemini, Claude, Ergo, Kimi, or any OpenAI-compatible model. The reviewer never knows which model it is talking to. Each model is a thin adapter behind one `complete(prompt, system, max_tokens)` call.
+`purpleguard-code-review` unifies two complementary layers without blurring their trust boundary:
 
-Security comes first: injection, secrets, authorization, memory safety and CWE. Then correctness, performance, maintainability, and missing tests. Every finding has a real `file:line`, an explanation, a concrete fix, and a CWE or OWASP ref when it applies.
+1. **PurpleGuard (`purpleguard`)** — A deterministic, corpus-verified security engine suite (**SAST, Secrets, IaC, SCA + SBOM, DAST, IAST, Assisted Pentest**) that produces one normalized finding list ranked by `severity × confidence`, one cross-engine correlation layer (`CONFIRMED`), one baseline, and one CI gate—with **zero LLM guesswork and zero cloud upload**.
+2. **Code Review (`codereview`)** — A 7-stage, model-agnostic PR reviewer (**Muse, Gemini, Claude, Ergo, Kimi, or any OpenAI-compatible model**) across dimensions **D1–D14** with a stage-5 evidence verification gate, 13 language packs (95 rules), and a deterministic verdict engine (`REQUEST_CHANGES`, `NEEDS_HUMAN`, `INCONCLUSIVE`, `APPROVE_WITH_COMMENTS`, `APPROVE`).
 
-## What you get
+When run together (`codereview review ... --purpleguard`), PurpleGuard’s deterministic `D5` (Security) findings flow directly into the review report and verdict trace—so an LLM can explain impact in context, **never** invent or dismiss a deterministic security finding.
 
-![how code-review works](docs/images/architecture.svg)
+---
 
-A report with an intent summary, a verdict with its rule trace, findings, dimension status for all D1-D14, a not-reviewed list, and a config hash. The verdict is computed by a deterministic rule, not by free-form judgment.
-
-The bundle in `standard/`, `protocol/`, `schemas/`, `prompts/` and `profiles/` carries the review standard: principles P1-P15 and A1-A6, dimensions D1-D14, the severity scale, verdict precedence, the 7-stage protocol with a verification gate, the FR-11 escalation areas, and JSON Schemas for findings, reports and config.
-
-The core engine in `codereview/` computes the verdict, fingerprints findings so they survive line shifts, redacts secrets, and reports prompt-injection attempts as Blocker/D5 findings without ever following them. It renders JSON (canonical), Markdown and SARIF from the same findings.
-
-Config layers in order: builtin, org, repo `.codereview/config.yml`, flags. A suppression needs a reason and an expiry date. Suppressions for security, data loss or correctness are rejected at load.
-
-No keys are stored anywhere in this repo. Keys are read from environment variables (see `.env.example`).
-
-## Built-in Security Gate (PurpleGuard)
+## Architecture & Seven Security Engines
 
 ![purpleguard-code-review architecture](docs/images/purpleguard-architecture.svg)
 
-**PurpleGuard** is embedded directly in this repository (`purpleguard/`), providing deterministic, local-first security scanning with zero LLM guesswork and zero cloud upload:
+| Engine | Status | Targets / Formats | Key Capabilities |
+|---|:---:|---|---|
+| **SAST** | `ready` | **C/C++**, **Python**, **JS/TS**, **Go**, **Java** | **C/C++ AST & memory-safety taint engine** (`CWE-190/122`, `CWE-787/121`, `CWE-416/415`, `CWE-404/401/775`, `CWE-134/242/676`) with SARIF 2.1.0 `codeFlows`; Python AST + bounded inter-procedural taint; 41+ multi-language rules; Semgrep-style `[[sast.custom_rules]]`. |
+| **Secrets** | `ready` | Any source/config file + **Git history** | AWS, GitHub, Stripe, OpenAI, Anthropic, PyPI, npm, SendGrid, Slack, PEM keys, DB URIs, high-entropy assignments, `[[secrets.custom_rules]]`, `--git-history` commit diff scanning, strict redaction everywhere, `rotate-first` remediation. |
+| **IaC** | `ready` | Terraform, Kubernetes, Dockerfile, CloudFormation | **Terraform cross-resource S3 graph checks**, Kubernetes Pod Security Standards & `cluster-admin` RBAC, Dockerfile (`:latest`, `ADD http`, `chmod 777`, root user, hardcoded `ENV`/`ARG` secrets), CloudFormation ingress/encryption/IAM. |
+| **SCA** | `ready` | `requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock` | Offline OSV advisory matching (`--osv-db`), **static import reachability prioritization** (`[REACHABLE]` vs `[LOCKFILE-ONLY]`), local **CycloneDX 1.5** & **SPDX 2.3** SBOM generation, zero auto-bump. |
+| **DAST** | `ready` | Localhost HTTP/REST/GraphQL apps | Code-to-API route discovery (Flask, FastAPI, Express, Go, OpenAPI), **localhost-only by default**, request budgets, non-destructive probes (CSP/HSTS/XCTO/XFO, cookies, CORS, `.env`/`.git/HEAD`, `TRACE`, GraphQL introspection, stack-trace & redacted PII leakage, benign canary reflection). |
+| **IAST** | `ready` | Python test suites (`sys.addaudithook`) | `IASTSession` runtime sensor mapping live sinks (`eval`/`exec`, `os.system`/`subprocess`, `pickle`, `..` path traversal, dynamic SQL) to `(file, line, symbol)` for SAST+IAST confirmation; **strictly blocked in production**. |
+| **Pentest** | `ready` | Scoped engagements | Assisted human-in-the-loop workflow: **HMAC-SHA256 signed scope** (`sign-scope`), OWASP WSTG `plan`, manual finding `record` ledger (correlates with SAST/DAST into `CONFIRMED`), and scoped non-destructive `retest` (`verified-fixed` vs `still-open`). |
 
-- **SAST (`ready`)**: **C/C++ AST & memory-safety taint engine** (CWE-190/122 integer overflow → alloc/copy, CWE-787/121 bounded buffer writes & off-by-one loops, CWE-416/415 UAF & double-free, CWE-404/401/775 early-return resource leaks, CWE-134/242/676 format strings & unchecked `scanf`, with SARIF 2.1.0 `codeFlows`), plus 41+ corpus-verified rules across **Python** (AST + bounded inter-procedural taint), **JavaScript/TypeScript**, **Go**, **Java**, and Semgrep-style `[[sast.custom_rules]]` in `purpleguard.toml`.
-- **Secrets (`ready`)**: Expanded provider + high-entropy credential detection (AWS, GitHub, Stripe, OpenAI, Anthropic, PyPI, npm, SendGrid, Slack, PEM keys, DB URIs), Gitleaks-style `[[secrets.custom_rules]]`, **Git history scanning (`--git-history`)**, strict redaction everywhere, and `rotate-first` guidance.
-- **IaC (`ready`)**: Terraform (including cross-resource S3 graph checks), Dockerfile, Kubernetes Pod Security Standards & RBAC, and CloudFormation misconfiguration checks.
-- **SCA (`ready`)**: Lockfile dependency parsing (`requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock`), offline OSV advisory matching (no auto-bump), **static import reachability prioritization**, and local **CycloneDX 1.5 / SPDX 2.3 SBOM** generation.
-- **DAST (`ready`)**: Safe, non-destructive runtime probes (security headers, cookie flags, CORS, `.env`/`.git/HEAD` exposures, `TRACE`, GraphQL introspection, PII/stack-trace leakage, benign canary reflection) + code-to-API route discovery; **localhost-only by default** with request budgets, and a DAST miss never deletes a SAST finding.
-- **Pentest (`ready`)**: Assisted human-in-the-loop workflow requiring an **HMAC-SHA256 signed scope file** (`sign-scope`), OWASP WSTG engagement `plan`, manual finding `record` ledger (correlates with SAST/DAST into `confirmed`), and scoped non-destructive `retest` (`verified-fixed` vs `still-open`).
-- **IAST (`ready`)**: Test-only runtime instrumentation (`IASTSession` via stdlib `sys.addaudithook`) that maps live runtime sinks back to `(file, line, symbol)` and correlates with SAST into `confirmed` findings; **strictly blocked in production** via explicit opt-in and production-environment refusal checks.
-- **Cross-Engine Correlation & SARIF Import**: Corroborating findings—including external SARIF 2.1.0 imports (`--import-sarif` from Semgrep, Gitleaks, Checkov, or Trivy)—merge into one `confirmed` finding ranked by `severity × confidence` under one baseline and one CI gate.
+### Non-Negotiable Guardrails
+- **Local-first, zero cloud upload**: No source code, SBOMs, or telemetry leave your machine during PurpleGuard scans.
+- **No LLM as a detector**: Every PurpleGuard detection is deterministic, reproducible, and corpus-tested.
+- **No auto-fix or auto-bump**: Reports concrete fixes and version recommendations without silently mutating code or lockfiles.
+- **Strict secret redaction**: Raw credentials never appear in terminal output, JSON, SARIF, GitLab reports, PR comments, or baselines (irreversible salted SHA-256 fingerprints).
+- **Asymmetric correlation**: Corroborating engines (including external `--import-sarif` from Semgrep, Gitleaks, Checkov, Trivy, or CodeQL) upgrade findings to `CONFIRMED` with boosted confidence; **a DAST or IAST miss never deletes or downgrades a SAST finding**.
+- **Runtime interlocks**: DAST refuses non-loopback hosts unless explicitly allowlisted; IAST refuses to attach in production environments; Pentest refuses to run without an unexpired, cryptographically verified scope file.
+
+Full specifications: [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) · [docs/purpleguard/REQUIREMENTS.md](docs/purpleguard/REQUIREMENTS.md).
+
+---
+
+## C/C++ Memory-Safety Benchmark (NIST Juliet + Real CVEs)
+
+Reproducible locally in `< 0.3s` with zero external dependencies — full per-CWE breakdown and honest failure-mode analysis in [benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md):
+
+| Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Speed |
+|---|---:|---:|---:|---:|---:|---:|
+| **NIST Juliet C/C++** (`CWE-121, 122, 134, 190, 401, 415, 416, 787`) | 208 (416) | **1.000** | **0.000** | **1.000** | **1.000** | 2,852 files/sec |
+| **Real-World CVEs** (curl, OpenSSL, zlib, libpng, SQLite, sudo, OpenSSH, glibc, nginx, Expat, libxml2) | 12 (24) | **0.917** | **0.000** | **1.000** | **0.957** | 0.33 ms/file |
 
 ```bash
-# Run deterministic local security scan (no API key required)
-python -m codereview security-scan path/to/repo
-python -m codereview security-scan path/to/repo --diff main --config purpleguard.toml
-python -m purpleguard scan path/to/repo --format sarif -o results.sarif
-
-# Generate a local CycloneDX or SPDX SBOM
-python -m codereview security-sbom path/to/repo --format cyclonedx -o sbom.json
-
-# List all 7 PurpleGuard engines and status
-python -m codereview security-engines
-
-# Combine PurpleGuard deterministic D5 security findings with a model code review
-python -m codereview review path/to/file.py --model claude --purpleguard
+python3 benchmarks/cpp/fetch_corpus.py
+python3 benchmarks/cpp/eval_cpp.py --write-results
 ```
 
-Full PurpleGuard architecture and requirements live in [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) and [docs/purpleguard/REQUIREMENTS.md](docs/purpleguard/REQUIREMENTS.md).
+---
 
-### C/C++ Memory-Safety Benchmark (NIST Juliet + Real CVEs)
+## Turnkey Zero-API-Key CI Gates
 
-Reproducible via `python3 benchmarks/cpp/eval_cpp.py` — full breakdown and honest failure-mode notes in [benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md):
+### GitLab CI (Merge Request SAST Gate + Optional Inline Discussions)
+Drop into `.gitlab-ci.yml` — runs diff-scoped on MRs, honors `.purpleguard-baseline.json`, and uploads `artifacts:reports:sast` (`v15.0.7`) + SARIF:
 
-| Suite | Pairs | Recall (TPR) | FPR (Patched) | Precision | F1 | Throughput |
-|---|---:|---:|---:|---:|---:|---:|
-| **NIST Juliet C/C++** (8 CWEs) | 208 | **1.000** | **0.000** | **1.000** | **1.000** | 2,852 files/sec |
-| **Real-World CVEs** (curl, OpenSSL, zlib, libpng, SQLite, sudo, OpenSSH, glibc, nginx, Expat, libxml2) | 12 | **0.917** | **0.000** | **1.000** | **0.957** | 0.33 ms/file |
-
-### Turnkey Zero-API-Key CI Gates
-
-**GitLab CI (5-line copy-paste MR gate, uploads `artifacts:reports:sast`):**
 ```yaml
 include:
   - remote: "https://raw.githubusercontent.com/juan-s001/purpleguard-code-review/main/templates/gitlab/purpleguard-sast.gitlab-ci.yml"
 ```
 
-**GitHub Actions (composite action + SARIF Code Scanning upload):**
+### GitHub Actions (Composite Action + Code Scanning SARIF `codeFlows`)
+
 ```yaml
 - uses: juan-s001/purpleguard-code-review@main
   with:
@@ -80,201 +74,206 @@ include:
     fail-on: high
 ```
 
+---
+
 ## Quickstart
+
+### 1. Deterministic AppSec CLI (No API Key Needed)
 
 ```bash
 cd purpleguard-code-review
-# Ergo only: pip install boto3   (other models need nothing, stdlib only)
-cp .env.example .env   # fill in ONLY the key(s) you use; .env is gitignored
 
-# See what's available (works with no keys set)
-python -m codereview list-models
+# List all 7 engines and status
+python3 -m purpleguard engines
 
-# Inspect the prompt without spending tokens or needing a key
-python -m codereview review tests/fixtures/vulnerable_sample.py --model claude --dry-run
+# Scan a repository, file, or PR diff
+python3 -m purpleguard scan path/to/repo
+python3 -m purpleguard scan path/to/repo --diff main --config purpleguard.toml
+python3 -m purpleguard scan path/to/repo --git-history --git-max-commits 100
 
-# Live review (Ergo is the default)
-python -m codereview review path/to/file.py --model ergo
-python -m codereview review path/to/dir --model claude --format json --out review.json
-python -m codereview review diff --model gemini            # unstaged git diff
-python -m codereview review diff:main --model kimi          # git diff main...HEAD
+# Export SARIF 2.1.0 (with C/C++ codeFlows) or GitLab SAST v15 JSON
+python3 -m purpleguard scan path/to/repo --format sarif -o results.sarif
+python3 -m purpleguard scan path/to/repo --format gitlab-sast -o gl-sast-report.json
+
+# Correlate external scanner SARIF (Semgrep, Gitleaks, Checkov, Trivy, CodeQL) into one gate
+python3 -m purpleguard scan path/to/repo --import-sarif semgrep.sarif
+
+# Create & apply a unified baseline (irreversible secret hashes, optional expires_at)
+python3 -m purpleguard baseline create path/to/repo -o .purpleguard-baseline.json
+python3 -m purpleguard scan path/to/repo --baseline .purpleguard-baseline.json
+
+# Generate local CycloneDX 1.5 or SPDX 2.3 SBOM
+python3 -m purpleguard sbom path/to/repo --format cyclonedx -o sbom.cdx.json
+
+# Post / deduplicate / auto-resolve inline MR or PR findings by fingerprint
+python3 -m purpleguard ci-comment --report report.json --platform gitlab --dry-run
 ```
 
-`--help` works on every command: `python -m codereview review --help`.
+### 2. Localhost DAST & Signed-Scope Assisted Pentest
 
 ```bash
-python -m codereview review path/to/file.py --model ergo --format json   # canonical report
-python -m codereview review path/to/file.py --model claude --format sarif
-python -m codereview review path/to/file.py --self-check                  # FR-14 author mode
-python -m codereview self-check path/to/file.py
-python -m codereview review path/to/file.py --signals checks.json --strictness standard
+# Safe, non-destructive localhost DAST probes
+python3 -m purpleguard scan path/to/repo --engines sast,dast --dast-url http://127.0.0.1:8080
+
+# Assisted Pentest lifecycle (HMAC-SHA256 signed scope required)
+python3 -m purpleguard pentest sign-scope --targets http://127.0.0.1:8080 --signer sec@example.com --key <64-hex-key> -o scope.json
+python3 -m purpleguard pentest plan path/to/repo --scope scope.json --key <64-hex-key> -o plan.md
+python3 -m purpleguard pentest record --ledger ledger.json --title "BOLA on /api/orders" --cwe CWE-639 --severity high --summary "..." --remediation "..."
+python3 -m purpleguard pentest retest --previous-report prev.json --url http://127.0.0.1:8080 --scope scope.json --key <64-hex-key>
 ```
 
-The CLI and `protocol.run_review` share one review path: the same stage-5 verification gate, the same context gathering, and the same incremental `--previous` filter.
+### 3. Multi-Model Code Review + `--purpleguard` Bridge
 
-## Models
+```bash
+# Ergo only: pip install boto3   (all other providers + PurpleGuard use Python stdlib only)
+cp .env.example .env   # fill in ONLY the key(s) you use; .env is gitignored
+
+# Inspect registered models or preview the exact review prompt (no tokens, no keys)
+python3 -m codereview list-models
+python3 -m codereview review tests/fixtures/vulnerable_sample.py --model claude --dry-run
+
+# Run multi-model review + deterministic PurpleGuard D5 security findings
+python3 -m codereview review path/to/file.py --model claude --purpleguard
+python3 -m codereview review diff:main --model gemini --purpleguard --format json --out review.json
+
+# Author self-check (FR-14) or two-axis Standards vs Spec mode
+python3 -m codereview self-check path/to/file.py
+python3 -m codereview review diff:main --model claude --mode two-axis --spec docs/spec.md --standards CONTRIBUTING.md
+```
+
+---
+
+## Configuring Rules (`purpleguard.toml`)
+
+Zero-dependency TOML configuration (Python `tomllib`) supports rule toggles, severity overrides, path-scoped ignores, custom sinks/sanitizers, and declarative SAST/Secrets rules:
+
+```toml
+[sast]
+disable = ["sast.cwe-489.debug-enabled"]
+
+[sast.severity_overrides]
+"sast.cwe-327.weak-crypto" = "high"
+
+[sast.per_file_ignores]
+"tests/**" = ["sast.cwe-330.weak-randomness", "sast.cwe-094.code-injection"]
+
+[sast.custom]
+extra_sql_sinks = ["db.raw_query"]
+extra_path_sanitizers = ["clean_filename"]
+
+[[sast.custom_rules]]
+id = "sast.custom.no-legacy-cipher"
+title = "Deprecated internal cipher wrapper"
+cwe = "CWE-327"
+severity = "high"
+languages = ["py", "cpp"]
+pattern = "legacy_encrypt\\("
+
+[[secrets.custom_rules]]
+id = "secrets.custom.internal-tok"
+title = "Hardcoded internal service token"
+pattern = "(SVC_LIVE_[a-f0-9]{32})"
+severity = "critical"
+
+[gate]
+fail_on = "high"
+```
+
+---
+
+## Multi-Model Review Standard & Verdict Engine
+
+![how code-review works](docs/images/architecture.svg)
+
+One review standard (`standard/`, `protocol/`, `schemas/`, `prompts/`, `profiles/`), one canonical finding contract across dimensions **D1–D14**, and thin swappable model adapters:
 
 | Model | Env var | Default model | Notes |
 |---|---|---|---|
-| Muse | `MUSE_API_KEY`, `MUSE_BASE_URL` | `muse-spark` | OpenAI-compatible. Set `MUSE_BASE_URL` to your endpoint; override model with `MUSE_MODEL`. |
+| Muse | `MUSE_API_KEY`, `MUSE_BASE_URL` | `muse-spark` | OpenAI-compatible. Override model with `MUSE_MODEL`. |
 | Gemini | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) | `gemini-2.5-pro` | Google GenAI REST. Override: `GEMINI_MODEL`. |
-| Claude | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` | Anthropic Messages API. Max strength: `ANTHROPIC_MODEL=claude-opus-4-5`. |
-| Ergo | `AWS_BEARER_TOKEN_BEDROCK` | `global.amazon.ergo-1.0` | Bedrock Converse, region `us-west-2`. Needs `boto3`. Ergo always reasons, output floor is 8192 tokens. |
-| Kimi | `MOONSHOT_API_KEY` | `kimi-k2` | Moonshot, `https://api.moonshot.ai/v1`. Override: `MOONSHOT_MODEL`. |
-| Generic | `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_MODEL` | `gpt-4o` | Any OpenAI-compatible vendor. |
+| Claude | `ANTHROPIC_API_KEY` | `claude-sonnet-4-5` | Anthropic Messages API. Override: `ANTHROPIC_MODEL`. |
+| Ergo | `AWS_BEARER_TOKEN_BEDROCK` | `global.amazon.ergo-1.0` | Bedrock Converse (`us-west-2`, optional `boto3`). |
+| Kimi | `MOONSHOT_API_KEY` | `kimi-k2` | Moonshot (`https://api.moonshot.ai/v1`). Override: `MOONSHOT_MODEL`. |
+| Generic | `OPENAI_COMPATIBLE_API_KEY`, `OPENAI_COMPATIBLE_BASE_URL`, `OPENAI_COMPATIBLE_MODEL` | `gpt-4o` | Any OpenAI-compatible endpoint (or add in `<10` lines in `codereview.yaml`). |
 
-Missing key? The CLI tells you exactly which var to set and exits code 1 (tool error), no traceback.
+### Deterministic Verdict Precedence (`codereview/verdict.py`)
+First rule that matches wins:
+1. **`REQUEST_CHANGES` (exit `10`)**: Any open `Blocker`, or any open `Major` in `strict`/`standard` profiles (including PurpleGuard Critical/High `D5` findings).
+2. **`INCONCLUSIVE` (exit `12`)**: Coverage below profile minimum (`0.7` strict/standard, `0.5` lenient) or unreadable config (fail closed).
+3. **`NEEDS_HUMAN` (exit `11`)**: No blocking findings, but changed paths touch an **FR-11 escalation area** (`protocol/escalation.yaml`: authn, authz, crypto, payments, migrations, new dependencies, infra permissions, concurrency).
+4. **`APPROVE_WITH_COMMENTS` (exit `0`)**: Only non-blocking findings remain.
+5. **`APPROVE` (exit `0`)**: No open findings above praise.
 
-## Cost
+### Exit Codes
 
-Ergo on Bedrock global profile: $1 / $3 per million input / output tokens (cache reads $0.03/M). A typical single-file review is a few thousand input tokens plus 2-4k output, roughly a cent. A large diff review stays well under $0.10.
+| `purpleguard` Exit | Meaning | `codereview` Exit | Meaning |
+|---:|---|---:|---|
+| `0` | CI gate passed | `0` | `APPROVE` / `APPROVE_WITH_COMMENTS` |
+| `1` | Policy violation (active finding ≥ threshold) | `10` | `REQUEST_CHANGES` |
+| `2` | Config, scope signature, or guardrail violation | `11` / `12` | `NEEDS_HUMAN` / `INCONCLUSIVE` |
+| `3` | Internal engine error | `1` / `2` | Tool error / CLI usage error |
 
-## Add a new model in under 10 lines
+---
 
-For any OpenAI-compatible API, add an entry to `codereview.yaml`, no code change:
+## Verification & Test Suites
 
-```yaml
-models:
-  - name: deepseek
-    provider: openai-compatible
-    model: deepseek-chat
-    base_url: https://api.deepseek.com/v1
-    api_key_env: DEEPSEEK_API_KEY
-```
-
-Then: `DEEPSEEK_API_KEY=... python -m codereview review app.py --model deepseek`
-
-A non-OpenAI-compatible model needs one thin adapter in `codereview/providers/` implementing `complete()` (about 40 lines; see `claude.py` as the template) plus one line in `config.py`.
-
-## Two-axis mode (optional)
-
-Standards vs Spec, reported separately and never merged, because a change can pass one and fail the other.
+Pure Python stdlib `unittest` — no external test runner required:
 
 ```bash
-python -m codereview review diff:main --model claude --mode two-axis \
-  --spec docs/spec.md --standards CONTRIBUTING.md CODING_STANDARDS.md
-```
-
-Without `--spec`, the Spec axis reports "no spec available" instead of inventing one.
-
-## Output format
-
-Markdown by default (`--format json` for machine use). Each finding: severity, `file:line`, title, explanation, concrete fix, CWE/OWASP ref when security. Line numbers are validated against the real input. A cited line past end-of-file is flagged `[line unverified]` rather than silently trusted. See `examples/example-output.md` for a sample (produced by the test fake provider, not a live model call).
-
-## How a review is decided
-
-Computed by a deterministic rule in `codereview/verdict.py` (full text: `standard/verdict.md`). First rule that matches wins:
-
-1. REQUEST_CHANGES: any open Blocker, or any open Major in strict or standard profiles.
-2. INCONCLUSIVE: coverage below the profile minimum (0.7 strict/standard, 0.5 lenient), or unreadable config (fail closed).
-3. NEEDS_HUMAN: no blocking findings, but the change touches an escalation area (FR-11, see below).
-4. APPROVE_WITH_COMMENTS: only non-blocking findings remain.
-5. APPROVE: no findings above praise.
-
-One judgment call: in the lenient profile an open Major does not block, so a lone open Major in lenient yields APPROVE_WITH_COMMENTS, not APPROVE. The literal rule-4 list (Minor/Nit/Question) would leave that case unhandled; the intended reading is "any open non-blocking finding", and a Major in lenient is non-blocking by rule 1.
-
-## Escalation areas (FR-11)
-
-Changed paths are scanned against `protocol/escalation.yaml` (`codereview/protocol.py::scan_escalation`, wired into the review path) plus any `escalate.add` paths from the review config. A change touching an escalation area with no blocking findings yields NEEDS_HUMAN. Areas: authentication, authorization, cryptography, payments, data migrations, new dependencies, infrastructure permissions, concurrency primitives.
-
-## Exit codes
-
-| Code | Meaning |
-|---|---|
-| 0 | APPROVE / APPROVE_WITH_COMMENTS |
-| 10 | REQUEST_CHANGES |
-| 11 | NEEDS_HUMAN |
-| 12 | INCONCLUSIVE (unreadable config, fail closed) |
-| 1 | Tool error: missing file, unknown model, missing credential, provider error |
-| 2 | Pure CLI usage error (bad flags, missing args, argparse's own exit) |
-
-## Golden suite (FR-15)
-
-26 cases (GC-01 to GC-26) measuring recall, precision, severity accuracy, verdict accuracy, evidence validity, schema validity and comment quality. See `golden/README.md` for the scoring rubric.
-
-```bash
-python -m codereview golden validate                       # manifests only
-python -m codereview golden run --mock [--case GC-01] [--repeat 3] [--out report.json]
-python -m codereview golden run --model ergo [--repeat 3]  # live; needs keys
-python -m codereview golden run --live-matrix --models ergo,claude,gemini  # live, 3 or more families
-```
-
-The live-matrix runner runs GC-01 to GC-26 three times per model and computes cross-family verdict agreement. It skips models without keys and never fakes a result. See `golden/LIVE_RUNBOOK.md`. A full 5-model matrix costs about $10.
-
-**Mock vs. live:** `--mock` uses a deterministic rule-based fake reviewer with canned reference comments. A green mock run verifies the harness and scoring logic (manifest loading, detectors, and negative controls), not live model quality. Cross-model verdict agreement (at least 85% across 3+ model families) requires a live matrix run with real keys.
-
-## Tested on real code
-
-11 reviews across `101-ai`, `code-review`, and `Doorkeeper`. Mock precision was 60.9% overall and 100% for Blockers; the verification gate caught 14 of 14 planted bad findings, yielding 9 fixes with regression tests. See `docs/DOGFOOD.md`.
-
-CI is advisory only: GitHub and GitLab workflows for this repo, failing on exit 10/11/12/1, no auto-merge. See `docs/PILOT.md`.
-
-## Tests
-
-Stdlib `unittest` only, no pytest needed:
-
-```bash
+# Full 175-test unit, corpus, benchmark, guardrail & integration suite
 python3 -m unittest discover -s tests -v
+
+# C/C++ NIST Juliet (208 pairs) + Real CVE (12 pairs) benchmark
+python3 benchmarks/cpp/fetch_corpus.py
+python3 benchmarks/cpp/eval_cpp.py
+
+# Language packs, MCP/CI/skill adapters, and 26-case Golden Suite validators
+python3 languages/validate.py               # 95 rules across 13 packs, OK
+python3 adapters/smoke_test.py              # 7 adapter tests, OK
+python3 golden/runner.py validate           # 26 golden cases, OK
+python3 golden/tests_negative_controls.py   # 11 negative controls, OK
 ```
 
-175 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (C/C++ AST memory-safety & taint engine + SARIF `codeFlows`, 208-pair Juliet + 12-CVE benchmark harness, 1.000 precision/recall across all 41 SAST rules & Phase 1.5 bounded taint, declarative custom rules, `purpleguard.toml` config & `--diff` mode, Secrets git history & redaction, IaC Terraform graph & K8s PSS rules, Phase 2 SCA reachability + CycloneDX/SPDX SBOM, Phase 3 localhost-safe DAST & Assisted Pentest lifecycle, Phase 4 test-only IAST runtime sensor, GitLab SAST v15 reporter & `ci-comment` PR/MR publisher, external SARIF import correlation, guardrails, and bridge integration).
+---
 
-Other validators (all stdlib, all green):
-
-```bash
-python3 languages/validate.py    # 95 rules across 13 packs, OK
-python3 adapters/smoke_test.py   # 7 tests, OK
-python3 golden/runner.py validate  # 26 cases, OK
-python3 golden/tests_negative_controls.py  # 11 bad reviews must fail, OK
-```
-
-## Layout
+## Repository Layout
 
 ```
-codereview/                   core engine
-  __init__.py  __main__.py    package entry; `python -m codereview`
-  cli.py                      review / security-scan / security-engines / list-models / self-check / golden
-  purpleguard_bridge.py       deterministic PurpleGuard-to-codereview D5 finding bridge
-  config.py                   model registry + layered review config (IR-C1..C4)
-  inputs.py                   file / directory / git diff loading
-  reviewer.py                 prompt, parser, line validation, Reviewer
-  findings.py                 finding contract, fingerprint, validate, dedupe/rank
-  verdict.py                  deterministic verdict rule + exit codes (FR-9)
-  protocol.py                 7-stage protocol, verify gate, escalation scan (FR-11)
-  render.py                   JSON (canonical) / Markdown / SARIF
-  security.py                 secret redaction, prompt-injection detection (NFR-1/2)
-  signals.py                  linter/CI/scanner ingest, duplicate filtering (FR-4)
-  providers/                  Muse, Gemini, Claude, Ergo, Kimi, generic
-purpleguard/                  deterministic AppSec CLI & engines
-  models.py  correlation.py   unified finding model (severity x confidence) + cross-engine correlation
-  guardrails.py  gate.py      secret redaction, localhost DAST, non-prod IAST, signed Pentest scope, CI gate
-  baseline.py  reporters.py   unified baseline with expiration + Terminal / JSON / SARIF / Markdown
-  engines/                    7/7 ready: SAST (41 rules + taint), Secrets, IaC, SCA + SBOM, DAST, Pentest, IAST
-standard/                     the portable standard: principles P1-P15 + A1-A6,
-                              dimensions D1-D14, severity scale, verdict rules
-protocol/                     pipeline.md (7 stages), escalation.yaml (FR-11 areas)
-schemas/                      finding / report / config JSON Schemas
-prompts/                      intake, intent, gather, dimension passes, verify,
-                              consolidate, verdict prompt fragments
-profiles/                     per-model profiles (muse, gemini, claude, ergo, kimi)
-tests/                        unittest suite + vulnerable fixture
-golden/                       26-case golden suite (FR-15) + runner + manifests
-languages/                    13 language packs, 95 rules (LP-1..LP-8)
-adapters/                     MCP server, agent skill, prompt bundle, CI, CLI wrapper
-docs/                         TRACEABILITY.md + purpleguard/ (DESIGN.md, REQUIREMENTS.md)
-codereview.yaml               optional model additions
-CHANGELOG.md                  version history
-.env.example                  placeholder env var names only
+purpleguard/                  Deterministic 7-engine AppSec CLI (`python3 -m purpleguard`)
+  cli.py  config.py           scan / baseline / sbom / pentest / ci-comment + purpleguard.toml
+  models.py  correlation.py   Unified Finding model (severity x confidence) + cross-engine confirmation
+  guardrails.py  gate.py      Redaction, localhost DAST, non-prod IAST, signed scope, CI policy gate
+  baseline.py  reporters.py   Unified baseline + Terminal / JSON / SARIF 2.1.0 / GitLab SAST v15 / Markdown
+  sarif_import.py             External SARIF 2.1.0 importer (Semgrep, Gitleaks, Checkov, Trivy, CodeQL)
+  ci_comment.py               Idempotent fingerprint-tracked GitLab MR & GitHub PR comment publisher
+  engines/
+    cpp_ast.py                C/C++ AST & memory-safety taint engine (CWE-190/787/416/415/404/134/676)
+    sast.py  taint.py         Python AST + bounded inter-procedural taint + custom rule executor
+    sast_multilang.py         JS/TS, Go, Java, and fallback C/C++ deterministic analyzers
+    secrets.py                Provider + entropy + custom rules + git history scanner + strict redaction
+    iac.py                    Terraform + S3 graph checks, K8s PSS/RBAC, Dockerfile, CloudFormation
+    sca.py                    Lockfile parsers, offline OSV matcher, import reachability, CycloneDX/SPDX SBOM
+    dast.py                   Code-to-API route discovery + safe non-destructive localhost probes
+    iast.py                   Test-only sys.addaudithook runtime sensor (production-blocked)
+    pentest.py                HMAC-signed scope, OWASP WSTG plan, manual ledger, targeted retest
+
+benchmarks/cpp/               Reproducible C/C++ SAST benchmark harness
+  fetch_corpus.py             208 NIST Juliet good/bad pairs + 12 real-world C/C++ CVE pairs
+  eval_cpp.py  RESULTS.md     Recall, FPR, Precision, F1, latency/throughput & honest limitations
+
+codereview/                   Portable 7-stage multi-model code reviewer (`python3 -m codereview`)
+  cli.py  reviewer.py         review (--purpleguard) / security-* / list-models / self-check / golden
+  purpleguard_bridge.py       Maps PurpleGuard findings to verified D5 ContractFindings
+  findings.py  verdict.py     Canonical finding schema, line-shift-stable fingerprints, verdict rules
+  protocol.py  security.py    Stage-5 evidence gate, FR-11 escalation scan, prompt-injection defense
+  providers/                  Muse, Gemini, Claude, Ergo, Kimi, generic OpenAI-compatible
+
+templates/gitlab/             Turnkey GitLab CI SAST MR gate (`purpleguard-sast.gitlab-ci.yml`)
+action.yml  .github/          Composite GitHub Action + PR test/benchmark/SARIF workflow
+standard/ protocol/ schemas/  Review principles P1-P15, dimensions D1-D14, JSON Schemas
+languages/                    13 language packs, 95 rules
+golden/                       26-case golden benchmark suite (FR-15)
+adapters/                     MCP server, agent skill, prompt bundle, CI & MR comment wrappers
+docs/                         TRACEABILITY.md + purpleguard/ (DESIGN.md, REQUIREMENTS.md) + SVG diagrams
+tests/                        175 unittest suites + C/C++ & Python regression fixtures
 ```
-
-## Add a language pack, a rule, or a model
-
-To add a rule, copy `languages/_template/rules/_example.md`, add the id to the pack's `pack.yaml` (and `severity_floor` for security rules), run `python3 languages/validate.py`. Full guide: `languages/README.md`.
-
-To add a pack, copy `languages/_template/`, fill in `pack.yaml` and at least 5 rules, run the validator, add golden coverage before release.
-
-To add a model, see "Add a new model in under 10 lines" above (`codereview.yaml` for OpenAI-compatible APIs, or one thin adapter in `codereview/providers/`).
-
-## Known issue
-
-When every file is excluded, the CLI falls back to sending excluded paths to the model (IR-C4). That needs a fail-closed decision.
