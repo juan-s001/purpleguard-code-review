@@ -1,0 +1,68 @@
+# Reusable GitLab CI Deterministic Security Gate (Zero LLM API Key Required)
+#
+# Include in your project's .gitlab-ci.yml:
+#   include:
+#     - remote: "https://raw.githubusercontent.com/juan-s001/purpleguard-code-review/main/templates/gitlab/purpleguard-sast.gitlab-ci.yml"
+
+purpleguard-sast:
+  stage: test
+  image: python:3.12-slim
+  variables:
+    PURPLEGUARD_ENGINES: "sast,secrets,iac,sca"
+    PURPLEGUARD_FAIL_ON: "high"
+    PURPLEGUARD_BASELINE: ".purpleguard-baseline.json"
+    PURPLEGUARD_POST_COMMENTS: "false"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - |
+      if [ ! -d "purpleguard" ]; then
+        pip install --no-cache-dir "git+https://github.com/juan-s001/purpleguard-code-review.git"
+      fi
+  script:
+    - |
+      DIFF_ARGS=""
+      if [ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME:-}" ]; then
+        git fetch origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME" --depth=50 || true
+        DIFF_ARGS="--diff origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      fi
+
+      BASELINE_ARGS=""
+      if [ -f "$PURPLEGUARD_BASELINE" ]; then
+        BASELINE_ARGS="--baseline $PURPLEGUARD_BASELINE"
+      fi
+
+      # Emit GitLab SAST v15 JSON, SARIF 2.1.0, and canonical JSON for MR comments
+      python3 -m purpleguard scan . \
+        --engines "$PURPLEGUARD_ENGINES" \
+        --fail-on "$PURPLEGUARD_FAIL_ON" \
+        $DIFF_ARGS $BASELINE_ARGS \
+        --format gitlab-sast -o gl-sast-report.json || SCAN_RC=$?
+
+      python3 -m purpleguard scan . \
+        --engines "$PURPLEGUARD_ENGINES" \
+        --fail-on "$PURPLEGUARD_FAIL_ON" \
+        $DIFF_ARGS $BASELINE_ARGS \
+        --format sarif -o gl-sast-report.sarif || true
+
+      python3 -m purpleguard scan . \
+        --engines "$PURPLEGUARD_ENGINES" \
+        --fail-on "$PURPLEGUARD_FAIL_ON" \
+        $DIFF_ARGS $BASELINE_ARGS \
+        --format json -o purpleguard-report.json || true
+
+      if [ "$PURPLEGUARD_POST_COMMENTS" = "true" ] && [ -n "${CI_MERGE_REQUEST_IID:-}" ]; then
+        python3 -m purpleguard ci-comment --report purpleguard-report.json --platform gitlab || true
+      fi
+
+      exit "${SCAN_RC:-0}"
+  artifacts:
+    when: always
+    expire_in: 14 days
+    reports:
+      sast: gl-sast-report.json
+    paths:
+      - gl-sast-report.json
+      - gl-sast-report.sarif
+      - purpleguard-report.json

@@ -11,6 +11,7 @@ from typing import Sequence
 
 from purpleguard import __version__
 from purpleguard.baseline import apply_baseline, create_baseline, load_baseline
+from purpleguard.ci_comment import publish_ci_comments
 from purpleguard.discovery import discover_files
 from purpleguard.engines.pentest import (
     create_signed_scope,
@@ -30,7 +31,13 @@ from purpleguard.gate import (
 )
 from purpleguard.guardrails import GuardrailViolation, validate_pentest_scope
 from purpleguard.models import Severity
-from purpleguard.reporters import format_json, format_markdown, format_sarif, format_terminal
+from purpleguard.reporters import (
+    format_gitlab_sast,
+    format_json,
+    format_markdown,
+    format_sarif,
+    format_terminal,
+)
 
 
 def _parse_csv(raw: str | None) -> list[str] | None:
@@ -59,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan_p.add_argument(
         "--format",
-        choices=("terminal", "json", "sarif", "markdown"),
+        choices=("terminal", "json", "sarif", "gitlab-sast", "markdown"),
         default="terminal",
         help="Output report format.",
     )
@@ -199,6 +206,16 @@ def build_parser() -> argparse.ArgumentParser:
     rt_p.add_argument("--allow-remote", action="store_true", default=False)
     rt_p.add_argument("--output", "-o", type=Path, default=None)
 
+    # purpleguard ci-comment
+    cc_p = sub.add_parser(
+        "ci-comment",
+        help="Post/update/resolve inline PurpleGuard comments on GitLab MRs or GitHub PRs.",
+    )
+    cc_p.add_argument("--report", type=Path, required=True, help="PurpleGuard JSON report path.")
+    cc_p.add_argument("--platform", choices=("gitlab", "github"), default=None)
+    cc_p.add_argument("--pr-number", type=str, default=None, help="Explicit MR IID or PR number.")
+    cc_p.add_argument("--dry-run", action="store_true", default=False, help="Print planned actions without network calls.")
+
     return parser
 
 
@@ -320,6 +337,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Guardrail violation: {exc}", file=sys.stderr)
             return EXIT_CONFIG_OR_GUARDRAIL_ERROR
 
+    if args.command == "ci-comment":
+        try:
+            res = publish_ci_comments(
+                report_path=args.report,
+                platform=args.platform,
+                dry_run=args.dry_run,
+                pr_number=args.pr_number,
+            )
+            sys.stdout.write(json.dumps(res, indent=2) + "\n")
+            return EXIT_PASS
+        except GuardrailViolation as exc:
+            print(f"Guardrail violation: {exc}", file=sys.stderr)
+            return EXIT_CONFIG_OR_GUARDRAIL_ERROR
+
     if args.command == "scan":
         if not args.target.exists():
             print(f"Error: target not found: {args.target}", file=sys.stderr)
@@ -379,6 +410,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             rendered = format_json(report, gate_res, baseline_res)
         elif args.format == "sarif":
             rendered = format_sarif(report)
+        elif args.format == "gitlab-sast":
+            rendered = format_gitlab_sast(report)
         else:
             rendered = format_markdown(report, gate_res, baseline_res)
 

@@ -1,0 +1,47 @@
+name: PurpleGuard CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  test-and-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full unittest suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Run C/C++ NIST Juliet + CVE benchmark harness
+        run: |
+          python3 benchmarks/cpp/fetch_corpus.py
+          python3 benchmarks/cpp/eval_cpp.py --json-out benchmark-results.json
+
+      - name: Deterministic PurpleGuard self-scan (SARIF)
+        run: |
+          python3 -m purpleguard scan purpleguard \
+            --engines sast,secrets,iac,sca \
+            --fail-on high \
+            --format sarif \
+            -o purpleguard.sarif
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: purpleguard.sarif

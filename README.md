@@ -28,7 +28,7 @@ No keys are stored anywhere in this repo. Keys are read from environment variabl
 
 **PurpleGuard** is embedded directly in this repository (`purpleguard/`), providing deterministic, local-first security scanning with zero LLM guesswork and zero cloud upload:
 
-- **SAST (`ready`)**: 41 corpus-verified rules (1.000 precision/recall) across **Python**, **JavaScript/TypeScript**, **Go**, **Java**, and **C/C++**, plus **Phase 1.5 bounded inter-procedural taint analysis** and Semgrep-style declarative `[[sast.custom_rules]]` in `purpleguard.toml`.
+- **SAST (`ready`)**: **C/C++ AST & memory-safety taint engine** (CWE-190/122 integer overflow → alloc/copy, CWE-787/121 bounded buffer writes & off-by-one loops, CWE-416/415 UAF & double-free, CWE-404/401/775 early-return resource leaks, CWE-134/242/676 format strings & unchecked `scanf`, with SARIF 2.1.0 `codeFlows`), plus 41+ corpus-verified rules across **Python** (AST + bounded inter-procedural taint), **JavaScript/TypeScript**, **Go**, **Java**, and Semgrep-style `[[sast.custom_rules]]` in `purpleguard.toml`.
 - **Secrets (`ready`)**: Expanded provider + high-entropy credential detection (AWS, GitHub, Stripe, OpenAI, Anthropic, PyPI, npm, SendGrid, Slack, PEM keys, DB URIs), Gitleaks-style `[[secrets.custom_rules]]`, **Git history scanning (`--git-history`)**, strict redaction everywhere, and `rotate-first` guidance.
 - **IaC (`ready`)**: Terraform (including cross-resource S3 graph checks), Dockerfile, Kubernetes Pod Security Standards & RBAC, and CloudFormation misconfiguration checks.
 - **SCA (`ready`)**: Lockfile dependency parsing (`requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock`), offline OSV advisory matching (no auto-bump), **static import reachability prioritization**, and local **CycloneDX 1.5 / SPDX 2.3 SBOM** generation.
@@ -54,6 +54,31 @@ python -m codereview review path/to/file.py --model claude --purpleguard
 ```
 
 Full PurpleGuard architecture and requirements live in [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) and [docs/purpleguard/REQUIREMENTS.md](docs/purpleguard/REQUIREMENTS.md).
+
+### C/C++ Memory-Safety Benchmark (NIST Juliet + Real CVEs)
+
+Reproducible via `python3 benchmarks/cpp/eval_cpp.py` — full breakdown and honest failure-mode notes in [benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md):
+
+| Suite | Pairs | Recall (TPR) | FPR (Patched) | Precision | F1 | Throughput |
+|---|---:|---:|---:|---:|---:|---:|
+| **NIST Juliet C/C++** (8 CWEs) | 208 | **1.000** | **0.000** | **1.000** | **1.000** | 2,852 files/sec |
+| **Real-World CVEs** (curl, OpenSSL, zlib, libpng, SQLite, sudo, OpenSSH, glibc, nginx, Expat, libxml2) | 12 | **0.917** | **0.000** | **1.000** | **0.957** | 0.33 ms/file |
+
+### Turnkey Zero-API-Key CI Gates
+
+**GitLab CI (5-line copy-paste MR gate, uploads `artifacts:reports:sast`):**
+```yaml
+include:
+  - remote: "https://raw.githubusercontent.com/juan-s001/purpleguard-code-review/main/templates/gitlab/purpleguard-sast.gitlab-ci.yml"
+```
+
+**GitHub Actions (composite action + SARIF Code Scanning upload):**
+```yaml
+- uses: juan-s001/purpleguard-code-review@main
+  with:
+    diff-base: origin/main
+    fail-on: high
+```
 
 ## Quickstart
 
@@ -192,7 +217,7 @@ Stdlib `unittest` only, no pytest needed:
 python3 -m unittest discover -s tests -v
 ```
 
-169 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (1.000 precision/recall across all 41 SAST rules in Python/JS/TS/Go/Java/C/C++ and Phase 1.5 bounded inter-procedural taint, declarative custom rules, `purpleguard.toml` config & `--diff` mode, Secrets git history & redaction, IaC Terraform graph & K8s PSS rules, Phase 2 SCA reachability + CycloneDX/SPDX SBOM, Phase 3 localhost-safe DAST & Assisted Pentest lifecycle, Phase 4 test-only IAST runtime sensor & SAST+IAST confirmation, external SARIF import correlation, guardrails, and bridge integration).
+175 tests, all passing: verdict, fingerprint, secrets, injection, suppressions, chunking, SARIF, schema, prompt builder, output parser, reviewer end-to-end against an intentionally vulnerable fixture (`tests/fixtures/vulnerable_sample.py`: SQL injection and hardcoded secret) using a fake provider, input loading, CLI behavior (help, exit-code mapping, dry-run), the integration checks (exit codes, golden CLI wiring, escalation scan, lenient-Major verdict, finding defaults), the `codereview-ci` wrapper, plus the PurpleGuard test suites (C/C++ AST memory-safety & taint engine + SARIF `codeFlows`, 208-pair Juliet + 12-CVE benchmark harness, 1.000 precision/recall across all 41 SAST rules & Phase 1.5 bounded taint, declarative custom rules, `purpleguard.toml` config & `--diff` mode, Secrets git history & redaction, IaC Terraform graph & K8s PSS rules, Phase 2 SCA reachability + CycloneDX/SPDX SBOM, Phase 3 localhost-safe DAST & Assisted Pentest lifecycle, Phase 4 test-only IAST runtime sensor, GitLab SAST v15 reporter & `ci-comment` PR/MR publisher, external SARIF import correlation, guardrails, and bridge integration).
 
 Other validators (all stdlib, all green):
 

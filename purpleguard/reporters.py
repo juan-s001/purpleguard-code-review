@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 from typing import Any
 
@@ -17,6 +18,14 @@ _SARIF_LEVEL = {
     Severity.MEDIUM: "warning",
     Severity.LOW: "note",
     Severity.INFO: "note",
+}
+
+_GITLAB_SEVERITY = {
+    Severity.CRITICAL: "Critical",
+    Severity.HIGH: "High",
+    Severity.MEDIUM: "Medium",
+    Severity.LOW: "Low",
+    Severity.INFO: "Info",
 }
 
 
@@ -200,6 +209,79 @@ def format_sarif(report: ScanReport) -> str:
         ],
     }
     return json.dumps(sarif, indent=2) + "\n"
+
+
+def format_gitlab_sast(report: ScanReport) -> str:
+    """Render findings in GitLab SAST Report Schema v15.0.7 (artifacts:reports:sast)."""
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    vulnerabilities: list[dict[str, Any]] = []
+
+    for f in report.findings:
+        identifiers: list[dict[str, str]] = [
+            {
+                "type": "purpleguard_rule",
+                "name": f.rule_id,
+                "value": f.rule_id,
+            }
+        ]
+        for cwe in f.cwe:
+            cwe_num = cwe.upper().replace("CWE-", "")
+            identifiers.append(
+                {
+                    "type": "cwe",
+                    "name": cwe.upper(),
+                    "value": cwe_num,
+                    "url": f"https://cwe.mitre.org/data/definitions/{cwe_num}.html",
+                }
+            )
+
+        desc_parts = [ev.summary for ev in f.evidence]
+        if f.remediation.summary:
+            desc_parts.append(f"Remediation: {f.remediation.summary}")
+
+        loc: dict[str, Any] = {"file": f.location.path or report.target}
+        if f.location.start_line is not None:
+            loc["start_line"] = f.location.start_line
+            loc["end_line"] = f.location.end_line or f.location.start_line
+
+        vulnerabilities.append(
+            {
+                "id": f.fingerprint,
+                "category": "sast",
+                "name": f.title,
+                "description": " ".join(desc_parts),
+                "cve": f.fingerprint,
+                "severity": _GITLAB_SEVERITY[f.severity],
+                "scanner": {"id": "purpleguard", "name": "PurpleGuard"},
+                "location": loc,
+                "identifiers": identifiers,
+                "solution": f.remediation.summary,
+            }
+        )
+
+    gl_report = {
+        "version": "15.0.7",
+        "vulnerabilities": vulnerabilities,
+        "scan": {
+            "analyzer": {
+                "id": "purpleguard",
+                "name": "PurpleGuard",
+                "version": __version__,
+                "vendor": {"name": "PurpleGuard"},
+            },
+            "scanner": {
+                "id": "purpleguard",
+                "name": "PurpleGuard",
+                "version": __version__,
+                "vendor": {"name": "PurpleGuard"},
+            },
+            "type": "sast",
+            "start_time": now_iso,
+            "end_time": now_iso,
+            "status": "failure" if report.errors else "success",
+        },
+    }
+    return json.dumps(gl_report, indent=2) + "\n"
 
 
 def format_markdown(

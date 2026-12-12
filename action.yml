@@ -1,0 +1,71 @@
+name: "PurpleGuard Deterministic Security Gate"
+description: "Local-first deterministic AppSec (SAST, Secrets, IaC, SCA) with SARIF 2.1.0 codeFlows and zero LLM API keys."
+branding:
+  icon: "shield"
+  color: "purple"
+
+inputs:
+  target:
+    description: "Directory or file to scan"
+    required: false
+    default: "."
+  engines:
+    description: "Comma-separated PurpleGuard engines to run"
+    required: false
+    default: "sast,secrets,iac,sca"
+  fail-on:
+    description: "Minimum severity to fail the CI gate (critical, high, medium, low, info)"
+    required: false
+    default: "high"
+  diff-base:
+    description: "Optional git ref for diff-only scanning (e.g. origin/main)"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional baseline JSON path"
+    required: false
+    default: ""
+  sarif-output:
+    description: "Path to write SARIF 2.1.0 report"
+    required: false
+    default: "purpleguard.sarif"
+  upload-sarif:
+    description: "Upload SARIF report to GitHub Code Scanning"
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+
+    - name: Run PurpleGuard deterministic scan
+      id: scan
+      shell: bash
+      run: |
+        export PYTHONPATH="${{ github.action_path }}:${PYTHONPATH:-}"
+        ARGS=(scan "${{ inputs.target }}" --engines "${{ inputs.engines }}" --fail-on "${{ inputs.fail-on }}" --format sarif -o "${{ inputs.sarif-output }}")
+        if [ -n "${{ inputs.diff-base }}" ]; then
+          ARGS+=(--diff "${{ inputs.diff-base }}")
+        fi
+        if [ -n "${{ inputs.baseline }}" ] && [ -f "${{ inputs.baseline }}" ]; then
+          ARGS+=(--baseline "${{ inputs.baseline }}")
+        fi
+        set +e
+        python3 -m purpleguard "${ARGS[@]}"
+        RC=$?
+        echo "exit_code=${RC}" >> "$GITHUB_OUTPUT"
+        exit 0
+
+    - name: Upload SARIF to GitHub Code Scanning
+      if: inputs.upload-sarif == 'true' && always()
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-output }}
+
+    - name: Enforce CI gate exit code
+      shell: bash
+      run: exit "${{ steps.scan.outputs.exit_code }}"
