@@ -164,6 +164,7 @@ def evaluate_corpus(corpus_root: Path = CORPUS_ROOT) -> dict[str, Any]:
         "version": __version__,
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "corpus": {
+            "kind": manifest.get("corpus_kind", "synthetic-regression-suite"),
             "juliet_pairs": manifest["juliet_pair_count"],
             "cve_pairs": manifest["cve_pair_count"],
             "total_files_scanned": total_files,
@@ -190,21 +191,27 @@ def render_results_markdown(data: dict[str, Any]) -> str:
     perf = data["performance"]
     corpus = data["corpus"]
 
+    is_upstream = corpus.get("kind") == "upstream-nist-juliet"
+    suite_label = "Upstream NIST Juliet C/C++" if is_upstream else "Synthetic Juliet-Modeled Templates"
+    cve_label = "Minimal CVE-Inspired Patterns"
+
     lines: list[str] = [
-        "# PurpleGuard C/C++ Memory-Safety & Taint Benchmark Results",
+        "# PurpleGuard C/C++ Memory-Safety & Taint Regression Benchmark",
         "",
-        f"- **PurpleGuard Version**: `{data['version']}` (Phase 1 C/C++ AST Engine)",
-        f"- **Corpus**: **{corpus['juliet_pairs']} NIST Juliet C/C++ good/bad pairs** + **{corpus['cve_pairs']} Real-World C/C++ CVE before/after pairs** ({corpus['total_files_scanned']} files total)",
+        "> **Scope & Honesty Note**: The default numbers below measure PurpleGuard against its **built-in synthetic C/C++ regression suite** (208 Juliet-modeled template pairs + 12 minimal CVE-inspired stand-in patterns). They are **not** upstream NIST SARD Juliet zip results or verbatim upstream CVE source files. To evaluate against real NIST Juliet, run `python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases && python3 benchmarks/cpp/eval_cpp.py`.",
+        "",
+        f"- **PurpleGuard Version**: `{data['version']}` (C/C++ AST Engine)",
+        f"- **Corpus**: **{corpus['juliet_pairs']} {suite_label}** + **{corpus['cve_pairs']} {cve_label}** ({corpus['total_files_scanned']} files total)",
         f"- **Throughput**: **{perf['files_per_sec']} files/sec** (median `{perf['median_ms_per_file']} ms/file`, p95 `{perf['p95_ms_per_file']} ms/file`)",
         "",
         "## Aggregate Summary",
         "",
         "| Suite | Pairs | TP | FN | FP | TN | Recall (TPR) | FPR (Patched) | Precision | F1 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
-        f"| **NIST Juliet C/C++** | {corpus['juliet_pairs']} | {ja['tp']} | {ja['fn']} | {ja['fp']} | {ja['tn']} | **{ja['recall']:.3f}** | **{ja['fpr']:.3f}** | **{ja['precision']:.3f}** | **{ja['f1']:.3f}** |",
-        f"| **Real-World CVEs** | {corpus['cve_pairs']} | {ca['tp']} | {ca['fn']} | {ca['fp']} | {ca['tn']} | **{ca['recall']:.3f}** | **{ca['fpr']:.3f}** | **{ca['precision']:.3f}** | **{ca['f1']:.3f}** |",
+        f"| **{suite_label}** | {corpus['juliet_pairs']} | {ja['tp']} | {ja['fn']} | {ja['fp']} | {ja['tn']} | **{ja['recall']:.3f}** | **{ja['fpr']:.3f}** | **{ja['precision']:.3f}** | **{ja['f1']:.3f}** |",
+        f"| **{cve_label}** | {corpus['cve_pairs']} | {ca['tp']} | {ca['fn']} | {ca['fp']} | {ca['tn']} | **{ca['recall']:.3f}** | **{ca['fpr']:.3f}** | **{ca['precision']:.3f}** | **{ca['f1']:.3f}** |",
         "",
-        "## NIST Juliet Breakdown by CWE",
+        f"## {suite_label} Breakdown by CWE",
         "",
         "| CWE | TP | FN | FP | TN | Recall | FPR | Precision | F1 |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -217,9 +224,9 @@ def render_results_markdown(data: dict[str, Any]) -> str:
 
     lines.extend([
         "",
-        "## Real-World Historical C/C++ CVE Pairs",
+        "## Minimal CVE-Inspired Pattern Pairs (Synthetic Stand-Ins)",
         "",
-        "| CVE | Project | CWE | Vulnerable Detected | Patched Clean | Description |",
+        "| Pattern ID | Reference | CWE | Vulnerable Detected | Patched Clean | Description |",
         "|---|---|---|:---:|:---:|---|",
     ])
     for r in data["cve_results"]:

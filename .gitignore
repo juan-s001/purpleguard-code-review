@@ -5,7 +5,7 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .venv/
-# CI review artifacts (written by .github/workflows/code-review.yml
+# CI review artifacts (written by .github/workflows/purpleguard-ci.yml
 # and .gitlab-ci.yml; never committed — they live in CI artifacts).
 review.json
 review.sarif

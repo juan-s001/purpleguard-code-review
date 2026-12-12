@@ -24,17 +24,24 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Run full unittest suite
-        run: python3 -m unittest discover -s tests -v
+      - name: Run full unittest suite & repo validators
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 languages/validate.py
+          PYTHONPATH=. python3 adapters/smoke_test.py
+          python3 adapters/smoke_test.py
+          python3 golden/runner.py validate
+          python3 golden/tests_negative_controls.py
 
-      - name: Run C/C++ NIST Juliet + CVE benchmark harness
+      - name: Run C/C++ synthetic regression benchmark harness
         run: |
           python3 benchmarks/cpp/fetch_corpus.py
           python3 benchmarks/cpp/eval_cpp.py --json-out benchmark-results.json
 
-      - name: Deterministic PurpleGuard self-scan (SARIF)
+      - name: Deterministic PurpleGuard whole-repo scan (SARIF)
         run: |
-          python3 -m purpleguard scan purpleguard \
+          python3 -m purpleguard scan . \
+            --config purpleguard.toml \
             --engines sast,secrets,iac,sca \
             --fail-on high \
             --format sarif \

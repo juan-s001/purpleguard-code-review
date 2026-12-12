@@ -61,7 +61,12 @@ def _load_ignore_patterns(root: Path) -> list[str]:
 def _is_ignored(rel_path: str, patterns: list[str]) -> bool:
     parts = rel_path.split("/")
     for pattern in patterns:
-        if fnmatch.fnmatch(rel_path, pattern) or any(fnmatch.fnmatch(p, pattern) for p in parts):
+        if (
+            rel_path == pattern
+            or rel_path.startswith(pattern + "/")
+            or fnmatch.fnmatch(rel_path, pattern)
+            or any(fnmatch.fnmatch(p, pattern) for p in parts)
+        ):
             return True
     return False
 

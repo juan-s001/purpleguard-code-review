@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
-"""Generate or import a pinned NIST Juliet C/C++ corpus (>=200 good/bad pairs) + 12 real C/C++ CVE pairs.
+"""Generate built-in synthetic C/C++ regression fixtures OR import an upstream NIST SARD Juliet directory.
+
+IMPORTANT:
+- By default, this script generates a **synthetic regression suite** (208 Juliet-modeled
+  template pairs + 12 minimal CVE-inspired pattern pairs) for deterministic regression testing.
+  It is NOT the upstream NIST SARD Juliet dataset or verbatim upstream CVE source code.
+- Pass `--from-juliet-dir /path/to/C/testcases` to import real upstream NIST Juliet C/C++
+  testcases for external benchmark evaluation.
 
 Usage:
     python3 benchmarks/cpp/fetch_corpus.py
-    python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases
+    python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases --max-per-cwe 30
 """
 
 from __future__ import annotations
@@ -139,13 +146,13 @@ REAL_CVES: list[dict[str, str]] = [
         ),
     },
     {
-        "id": "CVE-2021-3156-sudo",
-        "project": "sudo",
+        "id": "pattern-cwe190-malloc-plus-one",
+        "project": "synthetic-pattern",
         "cwe": "CWE-190",
-        "title": "Baron Samedit heap allocation size calculation overflow",
+        "title": "Heap allocation size + 1 integer wraparound pattern",
         "bad": (
             "#include <stdlib.h>\n"
-            "void *sudo_args_alloc_bad(size_t size) {\n"
+            "void *args_alloc_bad(size_t size) {\n"
             "    char *user_args = (char *)malloc(size + 1);\n"
             "    return user_args;\n"
             "}\n"
@@ -153,7 +160,7 @@ REAL_CVES: list[dict[str, str]] = [
         "good": (
             "#include <stdint.h>\n"
             "#include <stdlib.h>\n"
-            "void *sudo_args_alloc_good(size_t size) {\n"
+            "void *args_alloc_good(size_t size) {\n"
             "    if (size >= SIZE_MAX) {\n"
             "        return NULL;\n"
             "    }\n"
@@ -578,15 +585,114 @@ def build_corpus(output_root: Path = CORPUS_ROOT) -> dict[str, Any]:
     return manifest
 
 
+def import_upstream_juliet(
+    juliet_root: Path,
+    output_root: Path = CORPUS_ROOT,
+    max_per_cwe: int = 50,
+) -> dict[str, Any]:
+    """Import real upstream NIST SARD Juliet C/C++ testcases from a local checkout."""
+    if not juliet_root.is_dir():
+        raise FileNotFoundError(f"NIST Juliet directory not found: {juliet_root}")
+
+    out_dir = output_root / "juliet_upstream"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pairs: list[dict[str, Any]] = []
+
+    for cwe in JULIET_CWES:
+        prefix = cwe.replace("-", "") + "_"
+        matched = sorted(
+            p for p in juliet_root.rglob("*")
+            if p.is_file()
+            and p.suffix.lower() in (".c", ".cpp")
+            and p.name.startswith(prefix)
+            and "_bad" not in p.stem.lower()
+            and "_good" not in p.stem.lower()
+        )[:max_per_cwe]
+
+        cwe_dir = out_dir / cwe
+        cwe_dir.mkdir(parents=True, exist_ok=True)
+        for src_file in matched:
+            text = src_file.read_text(encoding="utf-8", errors="ignore")
+            # Split Juliet OMITBAD / OMITGOOD single-file testcases into separate bad/good variants
+            bad_out = cwe_dir / f"{src_file.stem}_bad{src_file.suffix}"
+            good_out = cwe_dir / f"{src_file.stem}_good{src_file.suffix}"
+            bad_lines: list[str] = []
+            good_lines: list[str] = []
+            in_omit_bad = False
+            in_omit_good = False
+            for line in text.splitlines(keepends=True):
+                s = line.strip()
+                if s.startswith("#ifndef OMITBAD"):
+                    in_omit_bad = True
+                    continue
+                if s.startswith("#ifndef OMITGOOD"):
+                    in_omit_good = True
+                    continue
+                if s.startswith("#endif") and (in_omit_bad or in_omit_good):
+                    in_omit_bad = False
+                    in_omit_good = False
+                    continue
+                if in_omit_bad:
+                    bad_lines.append(line)
+                elif in_omit_good:
+                    good_lines.append(line)
+                else:
+                    bad_lines.append(line)
+                    good_lines.append(line)
+
+            bad_out.write_text("".join(bad_lines), encoding="utf-8")
+            good_out.write_text("".join(good_lines), encoding="utf-8")
+            pairs.append(
+                {
+                    "id": f"upstream-juliet.{cwe}.{src_file.stem}",
+                    "suite": "juliet",
+                    "cwe": cwe,
+                    "bad_path": bad_out.relative_to(output_root).as_posix(),
+                    "good_path": good_out.relative_to(output_root).as_posix(),
+                }
+            )
+
+    manifest = {
+        "schema_version": "1.0",
+        "corpus_kind": "upstream-nist-juliet",
+        "juliet_pair_count": len(pairs),
+        "cve_pair_count": 0,
+        "pairs": pairs,
+    }
+    (output_root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build pinned C/C++ Juliet + CVE benchmark corpus.")
-    parser.add_argument("--output", type=Path, default=CORPUS_ROOT)
-    args = parser.parse_args()
-    manifest = build_corpus(args.output)
-    print(
-        f"Built benchmark corpus at {args.output}: "
-        f"{manifest['juliet_pair_count']} Juliet pairs + {manifest['cve_pair_count']} real CVE pairs."
+    parser = argparse.ArgumentParser(
+        description="Build synthetic C/C++ regression corpus or import real upstream NIST Juliet testcases."
     )
+    parser.add_argument("--output", type=Path, default=CORPUS_ROOT)
+    parser.add_argument(
+        "--from-juliet-dir",
+        type=Path,
+        default=None,
+        help="Path to an upstream NIST SARD Juliet C/C++ testcases/ directory.",
+    )
+    parser.add_argument(
+        "--max-per-cwe",
+        type=int,
+        default=50,
+        help="Maximum upstream Juliet files to import per CWE (default: 50).",
+    )
+    args = parser.parse_args()
+    if args.from_juliet_dir is not None:
+        manifest = import_upstream_juliet(args.from_juliet_dir, args.output, max_per_cwe=args.max_per_cwe)
+        print(
+            f"Imported upstream NIST Juliet corpus at {args.output}: "
+            f"{manifest['juliet_pair_count']} pairs."
+        )
+    else:
+        manifest = build_corpus(args.output)
+        print(
+            f"Built synthetic C/C++ regression corpus at {args.output}: "
+            f"{manifest['juliet_pair_count']} template pairs + {manifest['cve_pair_count']} CVE-inspired pattern pairs."
+        )
     return 0
 
 

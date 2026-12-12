@@ -1,17 +1,19 @@
-# PurpleGuard C/C++ Memory-Safety & Taint Benchmark Results
+# PurpleGuard C/C++ Memory-Safety & Taint Regression Benchmark
 
-- **PurpleGuard Version**: `0.2.0` (Phase 1 C/C++ AST Engine)
-- **Corpus**: **208 NIST Juliet C/C++ good/bad pairs** + **12 Real-World C/C++ CVE before/after pairs** (440 files total)
-- **Throughput**: **2852.5 files/sec** (median `0.332 ms/file`, p95 `0.435 ms/file`)
+> **Scope & Honesty Note**: The default numbers below measure PurpleGuard against its **built-in synthetic C/C++ regression suite** (208 Juliet-modeled template pairs + 12 minimal CVE-inspired stand-in patterns). They are **not** upstream NIST SARD Juliet zip results or verbatim upstream CVE source files. To evaluate against real NIST Juliet, run `python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases && python3 benchmarks/cpp/eval_cpp.py`.
+
+- **PurpleGuard Version**: `1.1.0` (C/C++ AST Engine)
+- **Corpus**: **208 Synthetic Juliet-Modeled Templates** + **12 Minimal CVE-Inspired Patterns** (440 files total)
+- **Throughput**: **2068.9 files/sec** (median `0.439 ms/file`, p95 `0.726 ms/file`)
 
 ## Aggregate Summary
 
 | Suite | Pairs | TP | FN | FP | TN | Recall (TPR) | FPR (Patched) | Precision | F1 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **NIST Juliet C/C++** | 208 | 208 | 0 | 0 | 208 | **1.000** | **0.000** | **1.000** | **1.000** |
-| **Real-World CVEs** | 12 | 11 | 1 | 0 | 12 | **0.917** | **0.000** | **1.000** | **0.957** |
+| **Synthetic Juliet-Modeled Templates** | 208 | 208 | 0 | 0 | 208 | **1.000** | **0.000** | **1.000** | **1.000** |
+| **Minimal CVE-Inspired Patterns** | 12 | 11 | 1 | 0 | 12 | **0.917** | **0.000** | **1.000** | **0.957** |
 
-## NIST Juliet Breakdown by CWE
+## Synthetic Juliet-Modeled Templates Breakdown by CWE
 
 | CWE | TP | FN | FP | TN | Recall | FPR | Precision | F1 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -24,16 +26,16 @@
 | `CWE-416` | 26 | 0 | 0 | 26 | 1.000 | 0.000 | 1.000 | 1.000 |
 | `CWE-787` | 26 | 0 | 0 | 26 | 1.000 | 0.000 | 1.000 | 1.000 |
 
-## Real-World Historical C/C++ CVE Pairs
+## Minimal CVE-Inspired Pattern Pairs (Synthetic Stand-Ins)
 
-| CVE | Project | CWE | Vulnerable Detected | Patched Clean | Description |
+| Pattern ID | Reference | CWE | Vulnerable Detected | Patched Clean | Description |
 |---|---|---|:---:|:---:|---|
 | `CVE-2023-38545-curl` | curl | `CWE-787` | PASS | PASS | SOCKS5 heap/stack buffer overflow when hostname exceeds buffer |
 | `CVE-2022-3786-openssl` | OpenSSL | `CWE-787` | PASS | PASS | X.509 punycode decode off-by-one stack buffer write |
 | `CVE-2022-37434-zlib` | zlib | `CWE-190` | PASS | PASS | inflate() extra-field integer wraparound before heap allocation |
 | `CVE-2019-7317-libpng` | libpng | `CWE-416` | PASS | PASS | png_image_free() use-after-free on opaque pointer |
 | `CVE-2020-13435-sqlite` | SQLite | `CWE-190` | PASS | PASS | Integer overflow in expression allocation count * elem_size |
-| `CVE-2021-3156-sudo` | sudo | `CWE-190` | PASS | PASS | Baron Samedit heap allocation size calculation overflow |
+| `pattern-cwe190-malloc-plus-one` | synthetic-pattern | `CWE-190` | PASS | PASS | Heap allocation size + 1 integer wraparound pattern |
 | `CVE-2023-38408-openssh` | OpenSSH | `CWE-415` | PASS | PASS | Double-free on error cleanup path in PKCS#11 helper |
 | `CVE-2015-7547-glibc` | glibc | `CWE-121` | PASS | PASS | DNS resolver stack buffer overflow on oversized response copy |
 | `CVE-2017-7529-nginx` | nginx | `CWE-404` | PASS | PASS | File descriptor / handle leak on range-filter error return |

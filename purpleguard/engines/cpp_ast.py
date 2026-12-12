@@ -604,10 +604,23 @@ def _assigned_lhs(stmt: SimpleStmt) -> tuple[str | None, list[Token]]:
     return None, []
 
 
-def _deref_or_used_vars(tokens: list[Token]) -> set[str]:
-    """Identify pointer variables dereferenced (`*p`, `p->x`, `p[i]`) or passed to calls."""
+def _extract_lvalue_expr(tokens: list[Token]) -> str | None:
+    """Normalize a variable or struct field lvalue (`p`, `obj->buf`, `s.ptr`)."""
+    if not tokens:
+        return None
+    if len(tokens) == 1 and tokens[0].kind == "IDENT":
+        return tokens[0].value
+    if all(t.kind == "IDENT" or t.value in ("->", ".") for t in tokens):
+        if tokens[0].kind == "IDENT" and tokens[-1].kind == "IDENT":
+            return "".join(t.value for t in tokens)
+    return None
+
+
+def _deref_or_used_vars(tokens: list[Token], free_helpers: set[str] | None = None) -> set[str]:
+    """Identify pointer variables or struct fields dereferenced (`*p`, `p->x`, `obj->buf[i]`) or passed to calls."""
     used: set[str] = set()
     n = len(tokens)
+    skip_funcs = _FREE_FUNCS | (free_helpers or set())
     for i, t in enumerate(tokens):
         if t.kind != "IDENT":
             continue
@@ -615,41 +628,90 @@ def _deref_or_used_vars(tokens: list[Token]) -> set[str]:
             used.add(t.value)
         if i + 1 < n and tokens[i + 1].value in ("->", "["):
             used.add(t.value)
+        # Compound field access `obj->buf[i]` or `obj->ptr->field` or `*obj->ptr`
+        if i + 2 < n and tokens[i + 1].value in ("->", ".") and tokens[i + 2].kind == "IDENT":
+            field_expr = f"{t.value}{tokens[i + 1].value}{tokens[i + 2].value}"
+            if (i > 0 and tokens[i - 1].value == "*") or (
+                i + 3 < n and tokens[i + 3].value in ("->", "[", ".")
+            ):
+                used.add(field_expr)
     for fname, args, _ in _extract_calls(tokens):
-        if fname in _FREE_FUNCS:
+        if fname in skip_funcs:
             continue
         for arg in args:
+            lval = _extract_lvalue_expr(arg)
+            if lval:
+                used.add(lval)
             for t in arg:
                 if t.kind == "IDENT":
                     used.add(t.value)
     return used
 
 
-def _freed_vars_in_stmt(stmt: SimpleStmt) -> list[str]:
-    """Return variable names freed via `free(p)` or `delete p` / `delete[] p`."""
+def _freed_vars_in_stmt(stmt: SimpleStmt, free_helpers: dict[str, set[int]] | None = None) -> list[str]:
+    """Return variable or struct-field names freed via `free(x)`, `delete x`, or a helper function."""
     freed: list[str] = []
+    helpers = free_helpers or {}
     for fname, args, _ in _extract_calls(stmt.tokens):
-        if fname in _FREE_FUNCS and args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
-            freed.append(args[0][0].value)
+        if fname in _FREE_FUNCS and args:
+            lval = _extract_lvalue_expr(args[0])
+            if lval:
+                freed.append(lval)
+        elif fname in helpers:
+            for p_idx in helpers[fname]:
+                if p_idx < len(args):
+                    lval = _extract_lvalue_expr(args[p_idx])
+                    if lval:
+                        freed.append(lval)
     toks = stmt.tokens
     for i, t in enumerate(toks):
         if t.kind == "IDENT" and t.value == "delete":
             j = i + 1
             if j + 1 < len(toks) and toks[j].value == "[" and toks[j + 1].value == "]":
                 j += 2
-            if j < len(toks) and toks[j].kind == "IDENT":
-                freed.append(toks[j].value)
+            # Collect lvalue (`p` or `obj->buf`)
+            end_j = j
+            while end_j < len(toks) and (toks[end_j].kind == "IDENT" or toks[end_j].value in ("->", ".")):
+                end_j += 1
+            lval = _extract_lvalue_expr(toks[j:end_j])
+            if lval:
+                freed.append(lval)
     return freed
+
+
+def _discover_free_helpers(functions: list[CppFunction]) -> dict[str, set[int]]:
+    """Find functions in this translation unit that unconditionally free a parameter."""
+    helpers: dict[str, set[int]] = {}
+    for fn in functions:
+        param_idx = {pname: idx for idx, (_, pname) in enumerate(fn.params)}
+        if not param_idx:
+            continue
+        freed_indices: set[int] = set()
+        for st in fn.body:
+            if isinstance(st, SimpleStmt):
+                for fvar in _freed_vars_in_stmt(st):
+                    if fvar in param_idx:
+                        freed_indices.add(param_idx[fvar])
+        if freed_indices:
+            helpers[fn.name] = freed_indices
+    return helpers
 
 
 # ---------------------------------------------------------------------------
 # Five High-Precision C/C++ Analyzers
 # ---------------------------------------------------------------------------
 class _CppAnalyzer:
-    def __init__(self, rel_path: str, source_lines: list[str], macros: dict[str, int]) -> None:
+    def __init__(
+        self,
+        rel_path: str,
+        source_lines: list[str],
+        macros: dict[str, int],
+        free_helpers: dict[str, set[int]] | None = None,
+    ) -> None:
         self.rel_path = rel_path
         self.source_lines = source_lines
         self.macros = macros
+        self.free_helpers = free_helpers or {}
         self.findings: list[Finding] = []
         self._seen_keys: set[tuple[str, int]] = set()
 
@@ -724,6 +786,8 @@ class _CppAnalyzer:
         guarded_vars: set[str] = set()
         # Track stack array bounds: var -> (decl_line, size)
         stack_arrays: dict[str, tuple[int, int]] = {}
+        # Track variables holding unchecked strlen() lengths: var -> (strlen_line, src_expr)
+        strlen_vars: dict[str, tuple[int, str]] = {}
 
         def walk(stmts: list[Any]) -> None:
             for st in stmts:
@@ -808,7 +872,11 @@ class _CppAnalyzer:
                         if lhs and rhs:
                             rhs_ids = _idents_in(rhs)
                             rhs_calls = {c[0] for c in _extract_calls(rhs)}
-                            if rhs_calls & _UNTRUSTED_LEN_FUNCS:
+                            if "strlen" in rhs_calls or "strnlen" in rhs_calls:
+                                if "strlen" in rhs_calls:
+                                    strlen_vars[lhs] = (st.line, _tokens_to_text(rhs))
+                                tainted_sizes[lhs] = st.line
+                            elif rhs_calls & _UNTRUSTED_LEN_FUNCS:
                                 tainted_sizes[lhs] = st.line
                             elif rhs_ids & set(tainted_sizes.keys()):
                                 has_arith = any(t.value in ("+", "*", "<<") for t in rhs)
@@ -903,6 +971,29 @@ class _CppAnalyzer:
                                                     (cline, f"{fname}() writes {write_sz} bytes (> {cap}) into '{bname}'"),
                                                 ],
                                             )
+                                        else:
+                                            # Check unchecked strlen() size flowing into fixed stack buffer
+                                            sz_ids = _idents_in(args[sz_idx])
+                                            sz_calls = {c[0] for c in _extract_calls(args[sz_idx])}
+                                            sl_hit = sz_ids & set(strlen_vars.keys())
+                                            if ("strlen" in sz_calls or sl_hit) and not (sz_ids & guarded_vars):
+                                                sl_ln = strlen_vars[next(iter(sl_hit))][0] if sl_hit else cline
+                                                self._emit(
+                                                    rule_id="sast.cpp.cwe-787.buffer-overflow",
+                                                    title=f"Unbounded strlen()-sized write to '{bname}[{cap}]' via {fname}()",
+                                                    cwes=["CWE-787", "CWE-121"],
+                                                    severity=Severity.HIGH,
+                                                    confidence=0.91,
+                                                    lineno=cline,
+                                                    symbol=fn.name,
+                                                    summary=f"{fname}() copies strlen()-derived length into fixed buffer '{bname}[{cap}]' without a length bound check.",
+                                                    remediation=f"Check length < sizeof({bname}) before calling {fname}() or use strnlen/snprintf.",
+                                                    trace=[
+                                                        (decl_ln, f"Stack buffer '{bname}[{cap}]' declared"),
+                                                        (sl_ln, "Unbounded length derived from strlen()"),
+                                                        (cline, f"{fname}() copies unchecked strlen() length into '{bname}'"),
+                                                    ],
+                                                )
 
         walk(fn.body)
 
@@ -940,7 +1031,7 @@ class _CppAnalyzer:
                 elif isinstance(st, LoopStmt):
                     walk(st.body, st_map)
                 elif isinstance(st, ReturnStmt):
-                    used = _deref_or_used_vars(st.tokens) | _idents_in(st.tokens)
+                    used = _deref_or_used_vars(st.tokens, set(self.free_helpers)) | _idents_in(st.tokens)
                     for var in used:
                         if var in st_map and st_map[var][0] == "FREED":
                             _, alloc_ln, free_ln = st_map[var]
@@ -967,8 +1058,8 @@ class _CppAnalyzer:
                             raii_vars.add(lhs)
                         continue
 
-                    # 1. Check for free / delete
-                    for fvar in _freed_vars_in_stmt(st):
+                    # 1. Check for free / delete / helper free
+                    for fvar in _freed_vars_in_stmt(st, self.free_helpers):
                         if fvar in raii_vars:
                             continue
                         prev = st_map.get(fvar)
@@ -994,11 +1085,17 @@ class _CppAnalyzer:
                             alloc_ln = prev[1] if prev else fn.start_line
                             st_map[fvar] = ("FREED", alloc_ln, st.line)
 
-                    # 2. Check for assignment / nullification / reallocation
+                    # 2. Check for assignment / nullification / reallocation (including struct fields `obj->buf = NULL`)
                     lhs, rhs = _assigned_lhs(st)
-                    if lhs and rhs:
+                    lhs_lval = lhs
+                    if lhs_lval is None and rhs:
+                        eq_idx = next((idx for idx, t in enumerate(st.tokens) if t.value == "="), -1)
+                        if eq_idx > 0:
+                            lhs_lval = _extract_lvalue_expr(st.tokens[:eq_idx])
+
+                    if lhs_lval and rhs:
                         # Check if RHS uses a freed pointer first (excluding self-nullification)
-                        rhs_used = _deref_or_used_vars(rhs)
+                        rhs_used = _deref_or_used_vars(rhs, set(self.free_helpers))
                         for uvar in rhs_used:
                             if uvar in st_map and st_map[uvar][0] == "FREED":
                                 _, alloc_ln, free_ln = st_map[uvar]
@@ -1021,14 +1118,14 @@ class _CppAnalyzer:
                         rhs_txt = _tokens_to_text(rhs).strip()
                         rhs_calls = {c[0] for c in _extract_calls(rhs)}
                         if rhs_txt in ("NULL", "nullptr", "0", "(void *)0", "(void*)0"):
-                            st_map[lhs] = ("NULLIFIED", st.line, 0)
+                            st_map[lhs_lval] = ("NULLIFIED", st.line, 0)
                         elif (rhs_calls & _ALLOC_FUNCS) or any(t.value == "new" for t in rhs):
-                            st_map[lhs] = ("ALLOCATED", st.line, 0)
-                        elif lhs in st_map and st_map[lhs][0] == "FREED":
-                            st_map[lhs] = ("ALLOCATED", st.line, 0)
+                            st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
+                        elif lhs_lval in st_map and st_map[lhs_lval][0] == "FREED":
+                            st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
                     else:
                         # Non-assignment statement: check deref/call uses of freed pointers
-                        for uvar in _deref_or_used_vars(st.tokens):
+                        for uvar in _deref_or_used_vars(st.tokens, set(self.free_helpers)):
                             if uvar in st_map and st_map[uvar][0] == "FREED":
                                 _, alloc_ln, free_ln = st_map[uvar]
                                 self._emit(
@@ -1067,6 +1164,22 @@ class _CppAnalyzer:
                     eq_idx = next(i for i, t in enumerate(st.tokens) if t.value == "=")
                     escaped.update(_idents_in(st.tokens[eq_idx + 1 :]))
 
+        # Map `label:` -> set of variables released after that label before return
+        label_released: dict[str, set[str]] = {}
+        for idx_s, st in enumerate(fn.body):
+            if isinstance(st, SimpleStmt) and len(st.tokens) >= 2 and st.tokens[0].kind == "IDENT" and st.tokens[1].value == ":":
+                lbl_name = st.tokens[0].value
+                rel_after: set[str] = set()
+                for tail_st in fn.body[idx_s:]:
+                    if isinstance(tail_st, SimpleStmt):
+                        for fname, args, _ in _extract_calls(tail_st.tokens):
+                            if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
+                                rel_after.add(args[0][0].value)
+                        rel_after.update(_freed_vars_in_stmt(tail_st, self.free_helpers))
+                    elif isinstance(tail_st, ReturnStmt):
+                        break
+                label_released[lbl_name] = rel_after
+
         def _check_branch_for_early_return_leak(branch: list[Any], cond_ids: set[str]) -> None:
             branch_released = set(released)
             for st in branch:
@@ -1076,8 +1189,31 @@ class _CppAnalyzer:
                             var = args[0][0].value
                             if var in acquired and fname in acquired[var][2]:
                                 branch_released.add(var)
-                    for fvar in _freed_vars_in_stmt(st):
+                    for fvar in _freed_vars_in_stmt(st, self.free_helpers):
                         branch_released.add(fvar)
+                    # Check `goto <label>;` bypassing cleanup
+                    if len(st.tokens) >= 2 and st.tokens[0].value == "goto" and st.tokens[1].kind == "IDENT":
+                        target_lbl = st.tokens[1].value
+                        lbl_clean = label_released.get(target_lbl, set())
+                        for var, (acq_line, cwe, cleanup_set) in acquired.items():
+                            if var in cond_ids or var in branch_released or var in lbl_clean or var in escaped:
+                                continue
+                            cleanup_name = "/".join(sorted(cleanup_set))
+                            self._emit(
+                                rule_id="sast.cpp.cwe-404.resource-leak",
+                                title=f"Resource/memory leak of '{var}' via goto '{target_lbl}'",
+                                cwes=["CWE-404", cwe],
+                                severity=Severity.HIGH,
+                                confidence=0.90,
+                                lineno=st.line,
+                                symbol=fn.name,
+                                summary=f"Handle/allocation '{var}' acquired at line {acq_line} is not released via {cleanup_name}() along goto '{target_lbl}' at line {st.line}.",
+                                remediation=f"Release '{var}' with {cleanup_name}({var}) at label '{target_lbl}' or before jumping.",
+                                trace=[
+                                    (acq_line, f"Resource '{var}' acquired"),
+                                    (st.line, f"goto '{target_lbl}' bypasses {cleanup_name}({var})"),
+                                ],
+                            )
                 elif isinstance(st, ReturnStmt):
                     ret_ids = _idents_in(st.tokens)
                     for var, (acq_line, cwe, cleanup_set) in acquired.items():
@@ -1234,11 +1370,13 @@ def scan_cpp_ast_file(file_path: Path, rel_path: str) -> tuple[list[Finding], st
     macros = _extract_macro_ints(source)
     tokens = tokenize_cpp(source)
     functions = extract_functions(tokens)
+    free_helpers = _discover_free_helpers(functions)
 
     analyzer = _CppAnalyzer(
         rel_path=rel_path,
         source_lines=source.splitlines(),
         macros=macros,
+        free_helpers=free_helpers,
     )
     for fn in functions:
         analyzer.analyze_function(fn)

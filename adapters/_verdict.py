@@ -16,10 +16,9 @@ own:
 
 A small fallback implementing the Design rule is kept ONLY for the
 case where the core module is absent (e.g. adapters copied out of the
-repo without codereview/). It mirrors the core's rule exactly,
-including the core's reading of rule 4 (only Minor/Nit/Question count
-as "non-blocking findings remain"; a lone Major in a lenient profile
-yields APPROVE — see the open question in adapters/cli/README.md).
+repo without codereview/). It mirrors ``codereview/verdict.py`` exactly,
+including profile coverage thresholds (0.7 strict/standard, 0.5 lenient)
+and rule 4 (a lone open Major in lenient yields APPROVE_WITH_COMMENTS).
 
 ``translate_cli_result`` exists for one legacy case: v0.1 CLI JSON
 (Critical/High/Medium/Low/Info, "Request changes" etc.). The current
@@ -100,14 +99,18 @@ def _fallback_verdict_with_trace(findings, profile, coverage, escalation_touched
     if profile in ("strict", "standard") and majors:
         trace.append("rule 1: open Major(s) block in profile -> REQUEST_CHANGES")
         return "REQUEST_CHANGES", trace
-    min_coverage = {"strict": 0.9, "standard": 0.8, "lenient": 0.7}.get(profile, 0.8)
+    min_coverage = {"strict": 0.7, "standard": 0.7, "lenient": 0.5}.get(profile, 0.7)
     if coverage is not None and coverage < min_coverage:
         trace.append("rule 2: coverage below minimum -> INCONCLUSIVE")
         return "INCONCLUSIVE", trace
     if escalation_touched:
         trace.append("rule 3: escalation area touched -> NEEDS_HUMAN")
         return "NEEDS_HUMAN", trace
-    rest = [f for f in open_findings if _sev(f) in ("Minor", "Nit", "Question")]
+    rest = [
+        f for f in open_findings
+        if _sev(f) in ("Minor", "Nit", "Question")
+        or (profile == "lenient" and _sev(f) == "Major")
+    ]
     if rest:
         trace.append("rule 4: only non-blocking findings remain -> APPROVE_WITH_COMMENTS")
         return "APPROVE_WITH_COMMENTS", trace

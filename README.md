@@ -39,18 +39,25 @@ Full specifications: [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) ·
 
 ---
 
-## C/C++ Memory-Safety Benchmark (NIST Juliet + Real CVEs)
+## C/C++ Memory-Safety Regression Benchmark
 
-Reproducible locally in `< 0.3s` with zero external dependencies — full per-CWE breakdown and honest failure-mode analysis in [benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md):
+> **Scope Note**: The default table below measures PurpleGuard against its **built-in synthetic C/C++ regression suite** (208 Juliet-modeled template pairs + 12 minimal CVE-inspired stand-in patterns), not the upstream NIST SARD Juliet zip or verbatim upstream CVE source code. To evaluate against real upstream NIST Juliet, run `python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases && python3 benchmarks/cpp/eval_cpp.py`.
 
-| Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Speed |
+Full per-CWE breakdown and honest failure-mode analysis in [benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md):
+
+| Built-In Synthetic Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Speed |
 |---|---:|---:|---:|---:|---:|---:|
-| **NIST Juliet C/C++** (`CWE-121, 122, 134, 190, 401, 415, 416, 787`) | 208 (416) | **1.000** | **0.000** | **1.000** | **1.000** | 2,852 files/sec |
-| **Real-World CVEs** (curl, OpenSSL, zlib, libpng, SQLite, sudo, OpenSSH, glibc, nginx, Expat, libxml2) | 12 (24) | **0.917** | **0.000** | **1.000** | **0.957** | 0.33 ms/file |
+| **Juliet-Modeled Templates** (`CWE-121, 122, 134, 190, 401, 415, 416, 787`) | 208 (416) | **1.000** | **0.000** | **1.000** | **1.000** | ~2,700 files/sec |
+| **Minimal CVE-Inspired Patterns** (12 stand-in patterns, incl. known alias miss) | 12 (24) | **0.917** | **0.000** | **1.000** | **0.957** | 0.34 ms/file |
 
 ```bash
+# Built-in synthetic regression suite
 python3 benchmarks/cpp/fetch_corpus.py
 python3 benchmarks/cpp/eval_cpp.py --write-results
+
+# Real upstream NIST SARD Juliet C/C++ evaluation
+python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases
+python3 benchmarks/cpp/eval_cpp.py
 ```
 
 ---

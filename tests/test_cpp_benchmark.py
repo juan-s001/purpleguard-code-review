@@ -34,8 +34,8 @@ class TestCppBenchmarkHarness(unittest.TestCase):
             self.assertGreaterEqual(ca["recall"], 0.90)
 
             md = render_results_markdown(results)
-            self.assertIn("NIST Juliet C/C++", md)
-            self.assertIn("Real-World Historical C/C++ CVE Pairs", md)
+            self.assertIn("Synthetic Juliet-Modeled Templates", md)
+            self.assertIn("Minimal CVE-Inspired Pattern Pairs", md)
             self.assertIn("Known Failure Cases & Honest Limitations", md)
             self.assertIn("CVE-2023-38545-curl", md)
 

@@ -209,11 +209,10 @@ class VerdictTests(unittest.TestCase):
                               translate_cli_result)
         blocker = [{"severity": "Blocker", "status": "open"}]
         self.assertEqual(compute_verdict(blocker), "REQUEST_CHANGES")
-        # Core rule 4 counts only Minor/Nit/Question as "non-blocking
-        # findings remain", so a lone Major in a lenient profile yields
-        # APPROVE (see adapters/cli/README.md open question).
+        # Core rule 4 counts any open non-blocking finding, so a lone Major
+        # in the lenient profile yields APPROVE_WITH_COMMENTS (matching core).
         self.assertEqual(compute_verdict([{"severity": "Major", "status": "open"}],
-                                         profile="lenient"), "APPROVE")
+                                         profile="lenient"), "APPROVE_WITH_COMMENTS")
         self.assertEqual(compute_verdict([{"severity": "Minor", "status": "open"}]),
                          "APPROVE_WITH_COMMENTS")
         self.assertEqual(compute_verdict([], coverage=0.5), "INCONCLUSIVE")

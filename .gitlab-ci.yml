@@ -11,7 +11,7 @@
 # There is no auto-merge step and no approval API call. Removing this
 # file (or the `code-review` job) turns the whole thing off.
 #
-# Equivalent of .github/workflows/code-review.yml for GitLab: runs on
+# Equivalent of .github/workflows/purpleguard-ci.yml for GitLab: runs on
 # merge-request pipelines, runs the CLI headless via
 # adapters/cli/codereview-ci (no interactive prompts, IR-E2), posts the
 # report as an MR discussion, and uploads JSON + SARIF + Markdown as
