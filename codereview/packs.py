@@ -28,7 +28,9 @@ from pathlib import Path
 
 from .findings import SEVERITY_RANK
 
-BUNDLE_ROOT = Path(__file__).resolve().parent.parent
+_PKG_BUNDLE_ROOT = Path(__file__).resolve().parent / "_bundle"
+_REPO_BUNDLE_ROOT = Path(__file__).resolve().parent.parent
+BUNDLE_ROOT = _PKG_BUNDLE_ROOT if (_PKG_BUNDLE_ROOT / "languages").is_dir() else _REPO_BUNDLE_ROOT
 BUILTIN_PACKS_DIR = BUNDLE_ROOT / "languages"
 DEFAULT_ORG_PACKS_DIR = Path(os.path.expanduser("~/.config/codereview/packs"))
 REPO_PACKS_DIRNAME = ".codereview"

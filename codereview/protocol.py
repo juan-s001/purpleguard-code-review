@@ -22,7 +22,9 @@ from .verdict import compute_verdict
 MAX_CONTEXT_LOOPS = 2
 
 # Bundle root (the directory holding protocol/escalation.yaml).
-BUNDLE_ROOT = Path(__file__).resolve().parent.parent
+_PKG_BUNDLE_ROOT = Path(__file__).resolve().parent / "_bundle"
+_REPO_BUNDLE_ROOT = Path(__file__).resolve().parent.parent
+BUNDLE_ROOT = _PKG_BUNDLE_ROOT if (_PKG_BUNDLE_ROOT / "protocol").is_dir() else _REPO_BUNDLE_ROOT
 ESCALATION_YAML = BUNDLE_ROOT / "protocol" / "escalation.yaml"
 
 # Fallback areas, mirroring protocol/escalation.yaml. Used only when the

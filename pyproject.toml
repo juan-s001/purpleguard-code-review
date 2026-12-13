@@ -17,9 +17,35 @@ cpp = ["tree-sitter>=0.23", "tree-sitter-c>=0.23", "tree-sitter-cpp>=0.23"]
 codereview = "codereview.cli:main"
 purpleguard = "purpleguard.cli:main"
 
-[tool.setuptools.packages.find]
-include = ["codereview*", "purpleguard*", "languages*", "standard*", "protocol*", "schemas*", "prompts*", "profiles*"]
-namespaces = true
+[tool.setuptools]
+packages = [
+    "codereview",
+    "codereview.providers",
+    "codereview._bundle",
+    "codereview._bundle.languages",
+    "codereview._bundle.standard",
+    "codereview._bundle.protocol",
+    "codereview._bundle.schemas",
+    "codereview._bundle.prompts",
+    "codereview._bundle.profiles",
+    "purpleguard",
+    "purpleguard.engines",
+]
+
+[tool.setuptools.package-dir]
+"codereview" = "codereview"
+"purpleguard" = "purpleguard"
+"codereview._bundle.languages" = "languages"
+"codereview._bundle.standard" = "standard"
+"codereview._bundle.protocol" = "protocol"
+"codereview._bundle.schemas" = "schemas"
+"codereview._bundle.prompts" = "prompts"
+"codereview._bundle.profiles" = "profiles"
 
 [tool.setuptools.package-data]
-"*" = ["*.yaml", "*.yml", "*.md", "*.json", "**/*.yaml", "**/*.yml", "**/*.md", "**/*.json"]
+"codereview._bundle.languages" = ["**/*.yaml", "**/*.yml", "**/*.md"]
+"codereview._bundle.standard" = ["**/*.yaml", "**/*.yml", "**/*.md"]
+"codereview._bundle.protocol" = ["**/*.yaml", "**/*.yml", "**/*.md"]
+"codereview._bundle.schemas" = ["**/*.json", "**/*.md"]
+"codereview._bundle.prompts" = ["**/*.md", "**/*.txt"]
+"codereview._bundle.profiles" = ["**/*.yaml", "**/*.yml", "**/*.md"]

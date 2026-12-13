@@ -585,6 +585,57 @@ def build_corpus(output_root: Path = CORPUS_ROOT) -> dict[str, Any]:
     return manifest
 
 
+def _split_juliet_omits(text: str) -> tuple[str, str]:
+    """Split a NIST Juliet file with OMITBAD/OMITGOOD guards, preserving nested #if/#endif blocks."""
+    bad_lines: list[str] = []
+    good_lines: list[str] = []
+    pp_stack: list[str] = []  # "OMITBAD" | "OMITGOOD" | "OTHER"
+
+    for line in text.splitlines(keepends=True):
+        s = line.strip()
+        if s.startswith("#"):
+            # Normalize `# ifndef` / `#endif` whitespace
+            directive = " ".join(s.lstrip("#").strip().split())
+            if directive.startswith(("ifndef OMITBAD", "if !defined(OMITBAD)", "if !defined OMITBAD")):
+                pp_stack.append("OMITBAD")
+                continue
+            if directive.startswith(("ifndef OMITGOOD", "if !defined(OMITGOOD)", "if !defined OMITGOOD")):
+                pp_stack.append("OMITGOOD")
+                continue
+            if directive.startswith(("if ", "if(", "ifdef ", "ifndef ")):
+                pp_stack.append("OTHER")
+                if "OMITBAD" in pp_stack:
+                    bad_lines.append(line)
+                elif "OMITGOOD" in pp_stack:
+                    good_lines.append(line)
+                else:
+                    bad_lines.append(line)
+                    good_lines.append(line)
+                continue
+            if directive.startswith("endif"):
+                popped = pp_stack.pop() if pp_stack else "OTHER"
+                if popped in ("OMITBAD", "OMITGOOD"):
+                    continue
+                if "OMITBAD" in pp_stack:
+                    bad_lines.append(line)
+                elif "OMITGOOD" in pp_stack:
+                    good_lines.append(line)
+                else:
+                    bad_lines.append(line)
+                    good_lines.append(line)
+                continue
+
+        if "OMITBAD" in pp_stack:
+            bad_lines.append(line)
+        elif "OMITGOOD" in pp_stack:
+            good_lines.append(line)
+        else:
+            bad_lines.append(line)
+            good_lines.append(line)
+
+    return "".join(bad_lines), "".join(good_lines)
+
+
 def import_upstream_juliet(
     juliet_root: Path,
     output_root: Path = CORPUS_ROOT,
@@ -613,35 +664,11 @@ def import_upstream_juliet(
         cwe_dir.mkdir(parents=True, exist_ok=True)
         for src_file in matched:
             text = src_file.read_text(encoding="utf-8", errors="ignore")
-            # Split Juliet OMITBAD / OMITGOOD single-file testcases into separate bad/good variants
             bad_out = cwe_dir / f"{src_file.stem}_bad{src_file.suffix}"
             good_out = cwe_dir / f"{src_file.stem}_good{src_file.suffix}"
-            bad_lines: list[str] = []
-            good_lines: list[str] = []
-            in_omit_bad = False
-            in_omit_good = False
-            for line in text.splitlines(keepends=True):
-                s = line.strip()
-                if s.startswith("#ifndef OMITBAD"):
-                    in_omit_bad = True
-                    continue
-                if s.startswith("#ifndef OMITGOOD"):
-                    in_omit_good = True
-                    continue
-                if s.startswith("#endif") and (in_omit_bad or in_omit_good):
-                    in_omit_bad = False
-                    in_omit_good = False
-                    continue
-                if in_omit_bad:
-                    bad_lines.append(line)
-                elif in_omit_good:
-                    good_lines.append(line)
-                else:
-                    bad_lines.append(line)
-                    good_lines.append(line)
-
-            bad_out.write_text("".join(bad_lines), encoding="utf-8")
-            good_out.write_text("".join(good_lines), encoding="utf-8")
+            bad_text, good_text = _split_juliet_omits(text)
+            bad_out.write_text(bad_text, encoding="utf-8")
+            good_out.write_text(good_text, encoding="utf-8")
             pairs.append(
                 {
                     "id": f"upstream-juliet.{cwe}.{src_file.stem}",
