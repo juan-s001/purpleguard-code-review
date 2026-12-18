@@ -113,6 +113,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
         self._sanitized_path_vars: set[str] = set()
         self._dynamic_url_vars: set[str] = set()
         self._static_const_vars: set[str] = set()
+        self._shlex_quoted_vars: set[str] = set()
 
     @property
     def _current_symbol(self) -> str | None:
@@ -175,6 +176,42 @@ class _PythonSASTVisitor(ast.NodeVisitor):
         resolved_head = self._imports.get(head, head)
         return ".".join([resolved_head, *rest])
 
+    def _is_shell_sanitized(self, node: ast.AST) -> bool:
+        """Return True if all dynamic components of a shell command expression are sanitized via shlex.quote/join or static."""
+        if _is_string_literal(node):
+            return True
+        if isinstance(node, ast.Name):
+            return node.id in self._static_const_vars or node.id in self._shlex_quoted_vars
+        if isinstance(node, ast.Call):
+            resolved = self._resolve_call_name(node.func)
+            if resolved in ("shlex.quote", "shlex.join"):
+                return True
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+                return (
+                    self._is_shell_sanitized(node.func.value)
+                    and all(self._is_shell_sanitized(a) for a in node.args)
+                    and all(self._is_shell_sanitized(kw.value) for kw in node.keywords)
+                )
+            return False
+        if isinstance(node, ast.JoinedStr):
+            return all(
+                _is_string_literal(v)
+                or (isinstance(v, ast.FormattedValue) and self._is_shell_sanitized(v.value))
+                for v in node.values
+            )
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Add):
+                return self._is_shell_sanitized(node.left) and self._is_shell_sanitized(node.right)
+            if isinstance(node.op, ast.Mod):
+                if not self._is_shell_sanitized(node.left):
+                    return False
+                if isinstance(node.right, ast.Tuple):
+                    return all(self._is_shell_sanitized(el) for el in node.right.elts)
+                if isinstance(node.right, ast.Dict):
+                    return all(self._is_shell_sanitized(v) for v in node.right.values)
+                return self._is_shell_sanitized(node.right)
+        return False
+
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             if alias.asname:
@@ -198,12 +235,14 @@ class _PythonSASTVisitor(ast.NodeVisitor):
         saved_sanitized = set(self._sanitized_path_vars)
         saved_url = set(self._dynamic_url_vars)
         saved_const = set(self._static_const_vars)
+        saved_shlex = set(self._shlex_quoted_vars)
         self.generic_visit(node)
         self._dynamic_sql_vars = saved_sql
         self._unsafe_path_vars = saved_path
         self._sanitized_path_vars = saved_sanitized
         self._dynamic_url_vars = saved_url
         self._static_const_vars = saved_const
+        self._shlex_quoted_vars = saved_shlex
         self._func_stack.pop()
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
@@ -219,6 +258,13 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                 self._dynamic_sql_vars.discard(name)
                 self._unsafe_path_vars.discard(name)
                 self._dynamic_url_vars.discard(name)
+                self._shlex_quoted_vars.discard(name)
+        elif self._is_shell_sanitized(node.value):
+            for name in target_names:
+                self._shlex_quoted_vars.add(name)
+        else:
+            for name in target_names:
+                self._shlex_quoted_vars.discard(name)
 
         # Track dynamic SQL string variables
         if _is_dynamic_string_construction(node.value) and _contains_sql_keyword(node.value):
@@ -330,7 +376,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
 
         # Rule 2: CWE-78 OS Command Injection
         if resolved in ("os.system", "os.popen") and node.args and _is_dynamic_expr(node.args[0]):
-            if not (isinstance(node.args[0], ast.Name) and node.args[0].id in self._static_const_vars):
+            if not self._is_shell_sanitized(node.args[0]):
                 self._add(
                     rule_id="sast.cwe-078.command-injection",
                     title="OS Command Injection via shell invocation",
@@ -349,7 +395,12 @@ class _PythonSASTVisitor(ast.NodeVisitor):
             "subprocess.check_call",
         ):
             shell_kw = _kwarg_value(node, "shell")
-            if _is_const_bool(shell_kw, True) and node.args and _is_dynamic_expr(node.args[0]):
+            if (
+                _is_const_bool(shell_kw, True)
+                and node.args
+                and _is_dynamic_expr(node.args[0])
+                and not self._is_shell_sanitized(node.args[0])
+            ):
                 self._add(
                     rule_id="sast.cwe-078.command-injection",
                     title="OS Command Injection via subprocess shell=True",

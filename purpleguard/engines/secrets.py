@@ -58,6 +58,36 @@ _RULES: tuple[_SecretRule, ...] = (
         group_index=1,
     ),
     _SecretRule(
+        rule_id="secrets.aws-secret-access-key",
+        title="Hardcoded AWS Secret Access Key",
+        severity=Severity.CRITICAL,
+        confidence=0.95,
+        pattern=re.compile(
+            r"""(?i)\baws[_-]?(?:secret[_-]?access[_-]?key|secret[_-]?key|access[_-]?secret)\b\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?"""
+        ),
+        group_index=1,
+        min_entropy=3.5,
+    ),
+    _SecretRule(
+        rule_id="secrets.google-api-key",
+        title="Hardcoded Google API Key",
+        severity=Severity.HIGH,
+        confidence=0.95,
+        pattern=re.compile(r"\b(AIza[0-9A-Za-z\-_]{35})\b"),
+        group_index=1,
+    ),
+    _SecretRule(
+        rule_id="secrets.jwt-token",
+        title="Hardcoded JSON Web Token (JWT)",
+        severity=Severity.HIGH,
+        confidence=0.92,
+        pattern=re.compile(
+            r"\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b"
+        ),
+        group_index=1,
+        min_entropy=3.5,
+    ),
+    _SecretRule(
         rule_id="secrets.github-pat",
         title="Hardcoded GitHub Personal Access Token",
         severity=Severity.CRITICAL,

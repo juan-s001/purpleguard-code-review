@@ -50,6 +50,7 @@ class Advisory:
     severity: Severity
     cwe: tuple[str, ...]
     summary: str
+    exact_versions: tuple[str, ...] = ()
 
 
 # Compact built-in offline baseline of well-known CVEs (OSV-compatible schema).
@@ -136,7 +137,18 @@ def _version_tuple(ver: str) -> tuple[int, ...]:
     return tuple(nums) if nums else (0,)
 
 
-def _is_version_affected(version: str, introduced: str, fixed: str | None) -> bool:
+def _is_version_affected(
+    version: str,
+    introduced: str,
+    fixed: str | None,
+    exact_versions: tuple[str, ...] = (),
+) -> bool:
+    if exact_versions:
+        norm = version.strip().lstrip("vV")
+        if any(norm == ev.strip().lstrip("vV") for ev in exact_versions):
+            return True
+        if not introduced and fixed is None:
+            return False
     v = _version_tuple(version)
     intro = _version_tuple(introduced) if introduced else (0,)
     if v < intro:
@@ -354,7 +366,11 @@ def _parse_osv_record(rec: dict[str, Any]) -> list[Advisory]:
         pkg_name = str(pkg.get("name", "")).strip().lower()
         if not eco or not pkg_name:
             continue
-        for rng in affected.get("ranges", []) or []:
+        ranges = affected.get("ranges", []) or []
+        exact_vers = tuple(
+            str(v).strip() for v in (affected.get("versions", []) or []) if str(v).strip()
+        )
+        for rng in ranges:
             introduced = "0"
             fixed: str | None = None
             for ev in rng.get("events", []) or []:
@@ -372,6 +388,21 @@ def _parse_osv_record(rec: dict[str, Any]) -> list[Advisory]:
                     severity=severity,
                     cwe=cwes,
                     summary=summary,
+                    exact_versions=exact_vers,
+                )
+            )
+        if exact_vers and not ranges:
+            out.append(
+                Advisory(
+                    advisory_id=adv_id,
+                    ecosystem=eco,
+                    package=pkg_name,
+                    introduced="",
+                    fixed=None,
+                    severity=severity,
+                    cwe=cwes,
+                    summary=summary,
+                    exact_versions=exact_vers,
                 )
             )
     return out
@@ -581,9 +612,13 @@ class SCAEngine(SecurityEngine):
             if is_reachable:
                 reachable_count += 1
 
+            seen_adv_ids: set[str] = set()
             for adv in matches:
-                if not _is_version_affected(comp.version, adv.introduced, adv.fixed):
+                if adv.advisory_id in seen_adv_ids:
                     continue
+                if not _is_version_affected(comp.version, adv.introduced, adv.fixed, adv.exact_versions):
+                    continue
+                seen_adv_ids.add(adv.advisory_id)
                 rule_id = f"sca.{adv.advisory_id.lower()}"
                 fix_hint = (
                     f"Upgrade {comp.name} from {comp.version} to >= {adv.fixed} (manual update; PurpleGuard never auto-bumps lockfiles)."
@@ -625,11 +660,23 @@ class SCAEngine(SecurityEngine):
                     )
                 )
 
+        notes = [
+            f"Analyzed {len(components)} dependency component(s) offline ({reachable_count} reachable via imports)."
+        ]
+        used_external_db = (
+            context.sca_advisory_db is not None
+            and context.sca_advisory_db.exists()
+            and len(advisories) > len(_BUILTIN_ADVISORIES)
+        )
+        if not used_external_db:
+            notes.append(
+                f"WARNING: SCA is using only the minimal built-in advisory DB ({len(_BUILTIN_ADVISORIES)} advisories). "
+                "Zero findings does NOT guarantee vulnerability-free dependencies; pass --osv-db <path> for full offline OSV coverage."
+            )
+
         return EngineResult(
             engine_id=self.engine_id,
             status=self.status,
             findings=findings,
-            notes=[
-                f"Analyzed {len(components)} dependency component(s) offline ({reachable_count} reachable via imports)."
-            ],
+            notes=notes,
         )

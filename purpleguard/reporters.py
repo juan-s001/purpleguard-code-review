@@ -82,6 +82,17 @@ def format_terminal(
         for err in report.errors:
             lines.append(f"  - {err}")
 
+    warnings = [
+        f"[{r.engine_id}] {note}"
+        for r in report.engine_results
+        for note in r.notes
+        if note.startswith("WARNING:")
+    ]
+    if warnings:
+        lines.append("Warnings:")
+        for warn in warnings:
+            lines.append(f"  - {warn}")
+
     lines.append(gate.summary)
     return "\n".join(lines) + "\n"
 

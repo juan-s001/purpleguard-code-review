@@ -174,8 +174,9 @@ def build_parser() -> argparse.ArgumentParser:
     sign_p.add_argument("--targets", required=True, help="Comma-separated authorized target origins (e.g. http://127.0.0.1:8080).")
     sign_p.add_argument("--methods", default="GET,HEAD,OPTIONS", help="Comma-separated allowed HTTP methods.")
     sign_p.add_argument("--signer", required=True, help="Authorized signer identity (email/name).")
-    sign_p.add_argument("--valid-hours", type=int, default=24, help="Scope validity duration in hours.")
-    sign_p.add_argument("--key", required=True, help="Hex HMAC signing key.")
+    sign_p.add_argument("--valid-hours", type=int, default=24, help="Scope validity duration in hours (1-168).")
+    sign_p.add_argument("--key", required=True, help="Hex HMAC-SHA256 signing key.")
+    sign_p.add_argument("--key-id", default=None, help="Optional key identifier (defaults to sha256 fingerprint of --key).")
     sign_p.add_argument("--output", "-o", type=Path, default=Path("pentest-scope.json"))
 
     plan_p = pt_sub.add_parser("plan", help="Generate an OWASP WSTG assisted pentest plan.")
@@ -273,6 +274,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     valid_hours=args.valid_hours,
                     key_hex=args.key,
                     output_path=args.output,
+                    key_id=args.key_id,
                 )
                 print(f"Wrote signed pentest scope to {args.output}")
                 return EXIT_PASS

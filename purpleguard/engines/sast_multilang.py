@@ -158,9 +158,11 @@ _JS_TS_RULES: tuple[_LineRule, ...] = (
         severity=Severity.CRITICAL,
         confidence=0.92,
         pattern=re.compile(
-            r"""\b(?:exec|execSync)\s*\(\s*(?:`[^`]*\$\{[^}]+\}[^`]*`|[^"'`\s),][^,)]*\+|(?![`"'])[a-zA-Z_$][\w$.]*\s*[,)])"""
+            r"""\b(?:exec|execSync)\s*\(\s*(?:`[^`]*\$\{[^}]+\}[^`]*`|["'][^"']*["']\s*\+[^,)]+|[^"'`\s),][^,)]*\+|(?![`"'])[a-zA-Z_$][\w$.]*\s*[,)])"""
         ),
-        exclude_line_pattern=re.compile(r"\bexecFile(?:Sync)?\b|\.exec\s*\("),
+        exclude_line_pattern=re.compile(
+            r"\bexecFile(?:Sync)?\b|(?:/[gimsuy]*|\b(?:re|regex|regexp|pat|pattern|matcher))\s*\.exec\s*\("
+        ),
         summary="Dynamic command string passed to shell-invoking exec()/execSync().",
         remediation="Use execFile()/spawn() with an argument array and shell: false.",
     ),
@@ -304,15 +306,15 @@ _GO_RULES: tuple[_LineRule, ...] = (
     ),
     _LineRule(
         rule_id="sast.go.cwe-022.path-traversal",
-        title="Path Traversal via unsanitized filepath.Join (Go)",
+        title="Path Traversal via unsanitized file path or http.ServeFile (Go)",
         cwe="CWE-22",
         severity=Severity.HIGH,
         confidence=0.85,
         pattern=re.compile(
-            r"""\b(?:os\.ReadFile|os\.Open|ioutil\.ReadFile)\s*\(\s*filepath\.Join\s*\([^)]+\)"""
+            r"""(?:\b(?:os\.ReadFile|os\.Open|ioutil\.ReadFile)\s*\(\s*(?:filepath\.Join\s*\([^)]+\)|["`][^"`]*["`]\s*\+)|\bhttp\.ServeFile\s*\(\s*[^,]+,\s*[^,]+,\s*(?!["`][^"`]*["`]\s*\))[^)]+\))"""
         ),
         exclude_file_pattern=re.compile(r"\bfilepath\.Base\s*\("),
-        summary="filepath.Join() with dynamic input passed to file read/open without filepath.Base or containment check.",
+        summary="Dynamic file path passed to file read/open or http.ServeFile without filepath.Base or containment check.",
         remediation="Use filepath.Base() or verify filepath.Clean() stays within the target root directory.",
     ),
     _LineRule(
@@ -415,6 +417,19 @@ _JAVA_RULES: tuple[_LineRule, ...] = (
         ),
         summary="Deprecated/weak digest or cipher mode detected.",
         remediation="Use SHA-256/SHA-3 for digests and AES/GCM/NoPadding for symmetric encryption.",
+    ),
+    _LineRule(
+        rule_id="sast.java.cwe-022.path-traversal",
+        title="Path Traversal via unsanitized file path (Java)",
+        cwe="CWE-22",
+        severity=Severity.HIGH,
+        confidence=0.86,
+        pattern=re.compile(
+            r"""(?:\bnew\s+(?:FileInputStream|FileOutputStream|FileReader|FileWriter|File)\s*\(\s*(?!"[^"]*"\s*\))[^)]+\)|\bFiles\.(?:readAllBytes|readString|newInputStream|write)\s*\(\s*Paths\.get\s*\(\s*(?!"[^"]*"\s*\))[^)]+\))"""
+        ),
+        exclude_file_pattern=re.compile(r"\bgetCanonicalPath\s*\(|\.normalize\s*\(\s*\)\s*\.startsWith\s*\("),
+        summary="Dynamic file path passed to Java file I/O API without canonical path containment verification.",
+        remediation="Resolve with Path.normalize() or File.getCanonicalPath() and verify the path starts with the allowed base directory.",
     ),
     _LineRule(
         rule_id="sast.java.cwe-330.weak-randomness",

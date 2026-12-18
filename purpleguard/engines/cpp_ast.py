@@ -680,20 +680,24 @@ def _freed_vars_in_stmt(stmt: SimpleStmt, free_helpers: dict[str, set[int]] | No
 
 
 def _discover_free_helpers(functions: list[CppFunction]) -> dict[str, set[int]]:
-    """Find functions in this translation unit that unconditionally free a parameter."""
+    """Find functions in this translation unit that free a parameter (transitively across helper layers)."""
     helpers: dict[str, set[int]] = {}
-    for fn in functions:
-        param_idx = {pname: idx for idx, (_, pname) in enumerate(fn.params)}
-        if not param_idx:
-            continue
-        freed_indices: set[int] = set()
-        for st in fn.body:
-            if isinstance(st, SimpleStmt):
-                for fvar in _freed_vars_in_stmt(st):
+    for _ in range(min(10, len(functions) + 1)):
+        changed = False
+        for fn in functions:
+            param_idx = {pname: idx for idx, (_, pname) in enumerate(fn.params)}
+            if not param_idx:
+                continue
+            freed_indices = set(helpers.get(fn.name, set()))
+            for st in _flatten_simple(fn.body):
+                for fvar in _freed_vars_in_stmt(st, helpers):
                     if fvar in param_idx:
                         freed_indices.add(param_idx[fvar])
-        if freed_indices:
-            helpers[fn.name] = freed_indices
+            if freed_indices and freed_indices != helpers.get(fn.name):
+                helpers[fn.name] = freed_indices
+                changed = True
+        if not changed:
+            break
     return helpers
 
 

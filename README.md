@@ -152,7 +152,9 @@ python3 -m codereview review diff:main --model claude --mode two-axis --spec doc
 
 ## Configuring Rules (`purpleguard.toml`)
 
-Zero-dependency TOML configuration (Python `tomllib`) supports rule toggles, severity overrides, path-scoped ignores, custom sinks/sanitizers, and declarative SAST/Secrets rules:
+Zero-dependency TOML configuration (Python `tomllib`) supports rule toggles, severity overrides, path-scoped ignores, custom sinks/sanitizers, and declarative SAST/Secrets rules.
+
+> **Note on self-scan & SCA offline DB:** This repository's CI self-scan (`purpleguard scan . --config purpleguard.toml`) uses `per_file_ignores` in [purpleguard.toml](purpleguard.toml) (including `tests/fixtures/** = ["*"]`) to suppress intentional vulnerable test fixtures and benchmark generators. For SCA, the built-in offline DB contains only 6 smoke-test advisories (PurpleGuard prints a warning when `--osv-db` is not supplied); pass `--osv-db <path>` with a local OSV bundle for real dependency CVE coverage.
 
 ```toml
 [sast]

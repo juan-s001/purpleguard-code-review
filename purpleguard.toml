@@ -3,7 +3,7 @@
 [sast.per_file_ignores]
 # Intentional vulnerable test fixtures & test harnesses
 "tests/fixtures/**" = ["*"]
-"tests/test_core_engine.py" = ["secrets.private-key", "secrets.generic-assignment"]
+"tests/test_core_engine.py" = ["secrets.private-key", "secrets.generic-assignment", "secrets.jwt-token"]
 "tests/test_traceability_fixes.py" = ["secrets.generic-assignment", "sast.cwe-022.path-traversal"]
 "tests/test_inputs_cli.py" = ["sast.cwe-022.path-traversal"]
 # Local CLI/config/MCP file readers and LLM API providers (URLs come from user config/env, not untrusted HTTP input)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import ipaddress
@@ -20,6 +20,13 @@ _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _PROD_ENV_KEYS = ("ENV", "ENVIRONMENT", "APP_ENV", "NODE_ENV", "FLASK_ENV", "DJANGO_ENV", "RAILS_ENV")
 _PROD_ENV_VALUES = {"prod", "production", "live", "prd"}
 _SECRET_FP_DOMAIN = "purpleguard-secret-fp-v1"
+MAX_SCOPE_VALID_HOURS = 168  # 7 days maximum scope validity window
+
+
+def scope_key_fingerprint(key_hex: str) -> str:
+    """Return a non-secret key identity fingerprint (sha256:<16-hex>) for an HMAC signing key."""
+    key_bytes = bytes.fromhex(key_hex)
+    return f"sha256:{hashlib.sha256(key_bytes).hexdigest()[:16]}"
 
 
 def redact_secret(value: str) -> str:
@@ -105,6 +112,7 @@ def validate_pentest_scope(
     scope_path: Path | None,
     key_hex: str | None = None,
     now: datetime | None = None,
+    expected_key_id: str | None = None,
 ) -> dict[str, Any]:
     """Enforce REQ-GRD-005: Pentest requires a valid, unexpired, cryptographically signed scope file."""
     if scope_path is None:
@@ -131,12 +139,22 @@ def validate_pentest_scope(
 
     try:
         expected_sig = sign_pentest_scope(scope, key_hex)
+        actual_key_fp = scope_key_fingerprint(key_hex)
     except ValueError as exc:
         raise GuardrailViolation(f"Invalid pentest verification key: {exc}") from exc
 
     provided_sig = str(scope["signature"])
     if not hmac.compare_digest(expected_sig, provided_sig):
         raise GuardrailViolation("Pentest scope signature verification failed.")
+
+    scope_key_id = scope.get("key_id")
+    if expected_key_id is not None and scope_key_id != expected_key_id:
+        raise GuardrailViolation(
+            f"Pentest scope key_id mismatch: expected {expected_key_id!r}, got {scope_key_id!r}."
+        )
+    if isinstance(scope_key_id, str) and scope_key_id.startswith("sha256:"):
+        if not hmac.compare_digest(scope_key_id, actual_key_fp):
+            raise GuardrailViolation("Pentest scope key_id does not match the verification key fingerprint.")
 
     try:
         expires_at = datetime.fromisoformat(str(scope["expires_at"]).replace("Z", "+00:00"))
@@ -146,5 +164,20 @@ def validate_pentest_scope(
     current_time = now or datetime.now(timezone.utc)
     if expires_at <= current_time:
         raise GuardrailViolation(f"Pentest scope file expired at {scope['expires_at']}.")
+
+    max_window = timedelta(hours=MAX_SCOPE_VALID_HOURS)
+    if scope.get("issued_at"):
+        try:
+            issued_at = datetime.fromisoformat(str(scope["issued_at"]).replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise GuardrailViolation(f"Invalid issued_at timestamp in scope file: {exc}") from exc
+        if expires_at - issued_at > max_window:
+            raise GuardrailViolation(
+                f"Pentest scope validity exceeds maximum allowed {MAX_SCOPE_VALID_HOURS} hours."
+            )
+    if expires_at - current_time > max_window:
+        raise GuardrailViolation(
+            f"Pentest scope expiry is more than {MAX_SCOPE_VALID_HOURS} hours in the future."
+        )
 
     return scope
