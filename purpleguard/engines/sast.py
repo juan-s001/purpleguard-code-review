@@ -682,7 +682,14 @@ class SASTEngine(SecurityEngine):
                             ast_covered.add((cf.location.path, cf.location.start_line, cwe))
 
                 ml_findings, ml_err = scan_multilang_file(file_path, rel_path)
+                has_cpp_fn_body = (
+                    suffix in CPP_EXTENSIONS
+                    and "{" in file_path.read_text(encoding="utf-8", errors="ignore")
+                )
                 for mf in ml_findings:
+                    # cpp_ast handles CWE-134 inside function bodies with constant-string tracking
+                    if has_cpp_fn_body and mf.rule_id == "sast.c.cwe-134.format-string":
+                        continue
                     # Deduplicate against C/C++ AST findings on the same (path, line, CWE)
                     if any((mf.location.path, mf.location.start_line, cwe) in ast_covered for cwe in mf.cwe):
                         continue

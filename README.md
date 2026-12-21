@@ -39,16 +39,16 @@ Full specifications: [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) ·
 
 ---
 
-## C/C++ Memory-Safety Regression Benchmark
+## C/C++ Memory-Safety Benchmark (Real Upstream NIST Juliet 1.3 + Regression Suite)
 
-> **Scope Note**: The default table below measures PurpleGuard against its **built-in synthetic C/C++ regression suite** (208 Juliet-modeled template pairs + 12 minimal CVE-inspired stand-in patterns), not the upstream NIST SARD Juliet zip or verbatim upstream CVE source code. To evaluate against real upstream NIST Juliet, run `python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases && python3 benchmarks/cpp/eval_cpp.py`.
+PurpleGuard publishes **both** real upstream NIST SARD Juliet C/C++ 1.3 results ([benchmarks/cpp/UPSTREAM_JULIET_RESULTS.md](benchmarks/cpp/UPSTREAM_JULIET_RESULTS.md)) and its built-in synthetic regression suite ([benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md)):
 
-Full per-CWE breakdown and honest failure-mode analysis in [benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md):
-
-| Built-In Synthetic Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Speed |
+| Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Speed |
 |---|---:|---:|---:|---:|---:|---:|
-| **Juliet-Modeled Templates** (`CWE-121, 122, 134, 190, 401, 415, 416, 787`) | 208 (416) | **1.000** | **0.000** | **1.000** | **1.000** | ~2,700 files/sec |
-| **Minimal CVE-Inspired Patterns** (12 stand-in patterns, incl. known alias miss) | 12 (24) | **0.917** | **0.000** | **1.000** | **0.957** | 0.34 ms/file |
+| **Upstream NIST Juliet C/C++ 1.3** (400 real single-file pairs across 8 CWEs) | 400 (800) | **0.495** | **0.115** | **0.812** | **0.615** | ~600–800 files/sec |
+| ↳ *Upstream `CWE-415` (Double Free) / `CWE-416` (Use-After-Free)* | 100 (200) | **1.000** | **0.020** | **0.980** | **0.990** | ~1.0 ms/file |
+| ↳ *Upstream `CWE-134` / `CWE-404` / `CWE-401`* | 150 (300) | **0.627** | **0.240** | **0.723** | **0.671** | ~1.0 ms/file |
+| **Built-In Synthetic Regression Suite** (templates + 12 CVE-inspired patterns) | 220 (440) | **0.995** | **0.000** | **1.000** | **0.998** | ~2,000 files/sec |
 
 ```bash
 # Built-in synthetic regression suite
@@ -56,7 +56,7 @@ python3 benchmarks/cpp/fetch_corpus.py
 python3 benchmarks/cpp/eval_cpp.py --write-results
 
 # Real upstream NIST SARD Juliet C/C++ evaluation
-python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases
+python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/juliet-test-suite-c/testcases --max-per-cwe 50
 python3 benchmarks/cpp/eval_cpp.py
 ```
 

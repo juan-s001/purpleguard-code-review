@@ -98,7 +98,10 @@ def evaluate_corpus(corpus_root: Path = CORPUS_ROOT) -> dict[str, Any]:
         good_cwes = _scan_one(good_path)
 
         bad_hit = _matches_cwe(expected_cwe, bad_cwes)
-        good_hit = bool(good_cwes)  # Any finding on a patched _good variant counts as FP
+        is_upstream = manifest.get("corpus_kind") == "upstream-nist-juliet"
+        # On upstream NIST Juliet, score FP per-CWE (standard SARD protocol so harness helpers like
+        # strcpy(data, "A String") in a CWE-401 testcase don't count as CWE-401 false positives).
+        good_hit = _matches_cwe(expected_cwe, good_cwes) if is_upstream else bool(good_cwes)
 
         if pair["suite"] == "juliet":
             bucket = juliet_counts[expected_cwe]
@@ -195,10 +198,16 @@ def render_results_markdown(data: dict[str, Any]) -> str:
     suite_label = "Upstream NIST Juliet C/C++" if is_upstream else "Synthetic Juliet-Modeled Templates"
     cve_label = "Minimal CVE-Inspired Patterns"
 
+    scope_note = (
+        "> **Upstream NIST SARD Juliet C/C++ 1.3 Benchmark**: The numbers below measure PurpleGuard against **real upstream NIST Juliet C/C++ single-file testcases** imported via `fetch_corpus.py --from-juliet-dir` (sampled round-robin across distinct subtypes per CWE, with `#ifndef OMITBAD`/`#ifndef OMITGOOD` split cleanly using nested-preprocessor tracking and standard per-CWE FP scoring)."
+        if is_upstream
+        else "> **Scope & Honesty Note**: The default numbers below measure PurpleGuard against its **built-in synthetic C/C++ regression suite** (208 Juliet-modeled template pairs + 12 minimal CVE-inspired stand-in patterns). They are **not** upstream NIST SARD Juliet zip results or verbatim upstream CVE source files. To evaluate against real NIST Juliet, run `python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases && python3 benchmarks/cpp/eval_cpp.py`."
+    )
+
     lines: list[str] = [
-        "# PurpleGuard C/C++ Memory-Safety & Taint Regression Benchmark",
+        "# PurpleGuard C/C++ Memory-Safety & Taint Benchmark",
         "",
-        "> **Scope & Honesty Note**: The default numbers below measure PurpleGuard against its **built-in synthetic C/C++ regression suite** (208 Juliet-modeled template pairs + 12 minimal CVE-inspired stand-in patterns). They are **not** upstream NIST SARD Juliet zip results or verbatim upstream CVE source files. To evaluate against real NIST Juliet, run `python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /path/to/C/testcases && python3 benchmarks/cpp/eval_cpp.py`.",
+        scope_note,
         "",
         f"- **PurpleGuard Version**: `{data['version']}` (C/C++ AST Engine)",
         f"- **Corpus**: **{corpus['juliet_pairs']} {suite_label}** + **{corpus['cve_pairs']} {cve_label}** ({corpus['total_files_scanned']} files total)",

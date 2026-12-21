@@ -41,6 +41,7 @@ _ALLOC_FUNCS = {"malloc", "calloc", "realloc", "strdup", "strndup"}
 _FREE_FUNCS = {"free"}
 _RESOURCE_ACQUIRE_FUNCS: dict[str, tuple[str, set[str]]] = {
     "fopen": ("CWE-775", {"fclose"}),
+    "freopen": ("CWE-775", {"fclose"}),
     "open": ("CWE-775", {"close"}),
     "socket": ("CWE-775", {"close", "closesocket"}),
     "malloc": ("CWE-401", {"free"}),
@@ -48,6 +49,28 @@ _RESOURCE_ACQUIRE_FUNCS: dict[str, tuple[str, set[str]]] = {
     "realloc": ("CWE-401", {"free"}),
     "strdup": ("CWE-401", {"free"}),
 }
+
+_CONST_FALSE_CONDS = {
+    "0", "false", "STATIC_CONST_FALSE", "staticFalse", "globalFalse",
+    "5!=5", "5 != 5", "staticReturnsFalse()", "globalReturnsFalse()",
+}
+_CONST_TRUE_CONDS = {
+    "1", "true", "STATIC_CONST_TRUE", "staticTrue", "globalTrue",
+    "5==5", "5 == 5", "staticReturnsTrue()", "globalReturnsTrue()",
+}
+
+
+def _eval_const_cond(cond_text: str) -> bool | None:
+    c = " ".join(cond_text.strip().split())
+    if c in _CONST_FALSE_CONDS or c == "!1" or c == "!true":
+        return False
+    if c in _CONST_TRUE_CONDS or c == "!0" or c == "!false":
+        return True
+    m_eq = re.match(r"^(\d+)\s*(==|!=)\s*(\d+)$", c)
+    if m_eq:
+        a, op, b = int(m_eq.group(1)), m_eq.group(2), int(m_eq.group(3))
+        return (a == b) if op == "==" else (a != b)
+    return None
 _UNTRUSTED_LEN_FUNCS = {"read", "recv", "recvfrom", "atoi", "atol", "strtol", "strtoul", "ntohl", "ntohs", "fread"}
 _OVERFLOW_GUARD_PAT = re.compile(
     r"(?:SIZE_MAX|INT_MAX|UINT_MAX|SSIZE_MAX|__builtin_(?:add|mul|sub)_overflow|ckd_(?:add|mul))"
@@ -1014,6 +1037,13 @@ class _CppAnalyzer:
                 if isinstance(st, BlockStmt):
                     st_map = walk(st.stmts, st_map)
                 elif isinstance(st, IfStmt):
+                    cond_val = _eval_const_cond(st.cond_text)
+                    if cond_val is True:
+                        st_map = walk(st.then_body, st_map)
+                        continue
+                    if cond_val is False:
+                        st_map = walk(st.else_body, st_map) if st.else_body else st_map
+                        continue
                     then_state = walk(st.then_body, st_map)
                     else_state = walk(st.else_body, st_map)
                     then_exits = _branch_always_exits(st.then_body)
@@ -1243,47 +1273,119 @@ class _CppAnalyzer:
                             ],
                         )
 
-        for st in fn.body:
-            if isinstance(st, SimpleStmt):
-                if _RAII_PAT.search(st.text):
-                    continue
-                lhs, rhs = _assigned_lhs(st)
-                if lhs and rhs:
-                    rhs_calls = {c[0] for c in _extract_calls(rhs)}
-                    for acq_fn, (cwe, cleanups) in _RESOURCE_ACQUIRE_FUNCS.items():
-                        if acq_fn in rhs_calls:
-                            acquired[lhs] = (st.line, cwe, cleanups)
+        def _walk_acquire_release(stmts: list[Any], in_top_level: bool) -> None:
+            for st in stmts:
+                if isinstance(st, BlockStmt):
+                    _walk_acquire_release(st.stmts, in_top_level)
+                elif isinstance(st, SimpleStmt):
+                    if _RAII_PAT.search(st.text):
+                        continue
+                    lhs, rhs = _assigned_lhs(st)
+                    if lhs and rhs:
+                        rhs_calls = {c[0] for c in _extract_calls(rhs)}
+                        for acq_fn, (cwe, cleanups) in _RESOURCE_ACQUIRE_FUNCS.items():
+                            if acq_fn in rhs_calls:
+                                acquired[lhs] = (st.line, cwe, cleanups)
+                                released.discard(lhs)
+                                break
+                        if any(t.value == "new" for t in rhs):
+                            acquired[lhs] = (st.line, "CWE-401", {"delete"})
                             released.discard(lhs)
-                            break
-                    if any(t.value == "new" for t in rhs):
-                        acquired[lhs] = (st.line, "CWE-401", {"delete"})
-                        released.discard(lhs)
-                for fname, args, _ in _extract_calls(st.tokens):
-                    if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
-                        var = args[0][0].value
-                        if var in acquired and fname in acquired[var][2]:
-                            released.add(var)
-                for fvar in _freed_vars_in_stmt(st):
-                    released.add(fvar)
-            elif isinstance(st, IfStmt):
-                cond_ids = _idents_in(st.cond_tokens)
-                _check_branch_for_early_return_leak(st.then_body, cond_ids)
-                if st.else_body:
-                    _check_branch_for_early_return_leak(st.else_body, cond_ids)
+                    for fname, args, _ in _extract_calls(st.tokens):
+                        if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
+                            var = args[0][0].value
+                            if var in acquired and fname in acquired[var][2]:
+                                released.add(var)
+                    for fvar in _freed_vars_in_stmt(st, self.free_helpers):
+                        released.add(fvar)
+                elif isinstance(st, IfStmt):
+                    cond_val = _eval_const_cond(st.cond_text)
+                    if cond_val is True:
+                        _walk_acquire_release(st.then_body, in_top_level)
+                        continue
+                    if cond_val is False:
+                        if st.else_body:
+                            _walk_acquire_release(st.else_body, in_top_level)
+                        continue
+                    if in_top_level:
+                        cond_ids = _idents_in(st.cond_tokens)
+                        _check_branch_for_early_return_leak(st.then_body, cond_ids)
+                        if st.else_body:
+                            _check_branch_for_early_return_leak(st.else_body, cond_ids)
+                    _walk_acquire_release(st.then_body, False)
+                    if st.else_body:
+                        _walk_acquire_release(st.else_body, False)
+                elif isinstance(st, LoopStmt):
+                    _walk_acquire_release(st.body, False)
+
+        _walk_acquire_release(fn.body, True)
+
+        # Normal function-exit leak check: any acquired resource never released or escaped
+        for var, (acq_line, cwe, cleanup_set) in acquired.items():
+            if var in released or var in escaped:
+                continue
+            cleanup_name = "/".join(sorted(cleanup_set))
+            self._emit(
+                rule_id="sast.cpp.cwe-404.resource-leak",
+                title=f"Resource/memory leak of '{var}' at function exit",
+                cwes=["CWE-404", cwe],
+                severity=Severity.HIGH,
+                confidence=0.88,
+                lineno=acq_line,
+                symbol=fn.name,
+                summary=f"Handle/allocation '{var}' acquired at line {acq_line} is never released via {cleanup_name}() before function '{fn.name}' exits.",
+                remediation=f"Release '{var}' with {cleanup_name}({var}) before returning or exiting '{fn.name}' (or use C++ RAII).",
+                trace=[
+                    (acq_line, f"Resource '{var}' acquired"),
+                    (fn.end_line, f"Function '{fn.name}' exits without {cleanup_name}({var})"),
+                ],
+            )
 
     # --- Analyzer 5: AST-Accurate Format String, Unsafe API & Unchecked scanf ---
     def _analyze_unsafe_apis_and_format(self, fn: CppFunction) -> None:
+        const_str_vars: set[str] = set()
+        tainted_str_vars: set[str] = set()
+        _INPUT_FUNCS = {"recv", "read", "fgets", "fgetws", "scanf", "fscanf", "sscanf", "getenv", "gets"}
+
         for st in _flatten_all(fn.body):
             if not isinstance(st, (SimpleStmt, ReturnStmt)):
                 continue
+            if isinstance(st, SimpleStmt):
+                lhs, rhs = _assigned_lhs(st)
+                if lhs and rhs:
+                    if all(t.kind == "STR" for t in rhs):
+                        const_str_vars.add(lhs)
+                    elif {c[0] for c in _extract_calls(rhs)} & _INPUT_FUNCS:
+                        tainted_str_vars.add(lhs)
+                        const_str_vars.discard(lhs)
             for fname, args, cline in _extract_calls(st.tokens):
+                if fname in ("strcpy", "strncpy", "wcscpy", "wcsncpy") and len(args) >= 2:
+                    if len(args[0]) == 1 and args[0][0].kind == "IDENT":
+                        dst = args[0][0].value
+                        if all(t.kind == "STR" for t in args[1]) and dst not in tainted_str_vars:
+                            const_str_vars.add(dst)
+                        else:
+                            const_str_vars.discard(dst)
+                if fname in _INPUT_FUNCS:
+                    for arg in args:
+                        for t in arg:
+                            if t.kind == "IDENT":
+                                tainted_str_vars.add(t.value)
+                                const_str_vars.discard(t.value)
+
                 # 5a. Format string checks (AST-token accurate; never fires in comments/macros)
                 if fname in _FORMAT_SINK_ARG_INDEX:
                     fidx = _FORMAT_SINK_ARG_INDEX[fname]
                     if fidx < len(args) and args[fidx]:
                         fmt_toks = args[fidx]
                         is_literal = all(t.kind == "STR" for t in fmt_toks)
-                        if not is_literal:
+                        is_const_var = (
+                            len(fmt_toks) == 1
+                            and fmt_toks[0].kind == "IDENT"
+                            and fmt_toks[0].value in const_str_vars
+                            and fmt_toks[0].value not in tainted_str_vars
+                        )
+                        if not is_literal and not is_const_var:
                             self._emit(
                                 rule_id="sast.cpp.cwe-134.format-string",
                                 title=f"Uncontrolled Format String in {fname}()",

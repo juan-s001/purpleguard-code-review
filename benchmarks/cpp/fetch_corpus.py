@@ -649,16 +649,39 @@ def import_upstream_juliet(
     out_dir.mkdir(parents=True, exist_ok=True)
     pairs: list[dict[str, Any]] = []
 
-    for cwe in JULIET_CWES:
+    import re as _re
+
+    upstream_cwes = ("CWE-121", "CWE-122", "CWE-134", "CWE-190", "CWE-401", "CWE-404", "CWE-415", "CWE-416")
+    for cwe in upstream_cwes:
         prefix = cwe.replace("-", "") + "_"
-        matched = sorted(
+        candidates = sorted(
             p for p in juliet_root.rglob("*")
             if p.is_file()
             and p.suffix.lower() in (".c", ".cpp")
             and p.name.startswith(prefix)
             and "_bad" not in p.stem.lower()
             and "_good" not in p.stem.lower()
-        )[:max_per_cwe]
+        )
+        # Prefer single-file Juliet testcases (`_01.c` .. `_45.c`) over multi-file split (`_51a.c`)
+        single_file = [p for p in candidates if _re.search(r"_\d{2}$", p.stem)]
+        pool = single_file if single_file else candidates
+        # Round-robin across distinct subtypes (stem minus trailing `_NN`) for diverse CWE coverage
+        by_subtype: dict[str, list[Path]] = {}
+        for p in pool:
+            subtype = _re.sub(r"_\d{2}$", "", p.stem)
+            by_subtype.setdefault(subtype, []).append(p)
+        matched: list[Path] = []
+        sub_lists = [by_subtype[k] for k in sorted(by_subtype)]
+        idx = 0
+        while len(matched) < max_per_cwe and sub_lists:
+            nxt_lists: list[list[Path]] = []
+            for lst in sub_lists:
+                if idx < len(lst) and len(matched) < max_per_cwe:
+                    matched.append(lst[idx])
+                if idx + 1 < len(lst):
+                    nxt_lists.append(lst)
+            sub_lists = nxt_lists
+            idx += 1
 
         cwe_dir = out_dir / cwe
         cwe_dir.mkdir(parents=True, exist_ok=True)
