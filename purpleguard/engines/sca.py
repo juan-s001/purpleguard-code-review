@@ -6,6 +6,7 @@ import ast
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -16,6 +17,7 @@ except ModuleNotFoundError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 from purpleguard import __version__
+from purpleguard.osv_sync import DEFAULT_OSV_CACHE_DIR
 from purpleguard.models import (
     EngineResult,
     EngineStatus,
@@ -414,7 +416,11 @@ def load_local_advisories(advisory_db: Path | None = None) -> list[Advisory]:
     if advisory_db is None or not advisory_db.exists():
         return advisories
 
-    json_files = [advisory_db] if advisory_db.is_file() else sorted(advisory_db.rglob("*.json"))
+    json_files = (
+        [advisory_db]
+        if advisory_db.is_file()
+        else [p for p in sorted(advisory_db.rglob("*.json")) if p.name != "sync-manifest.json"]
+    )
     for jf in json_files:
         try:
             payload = json.loads(jf.read_text(encoding="utf-8"))
@@ -587,7 +593,14 @@ class SCAEngine(SecurityEngine):
 
     def run(self, context: ScanContext) -> EngineResult:
         components = discover_components(context.target, context.files)
-        advisories = load_local_advisories(context.sca_advisory_db)
+        effective_db = context.sca_advisory_db
+        if effective_db is None:
+            env_db = os.environ.get("PURPLEGUARD_OSV_DB")
+            if env_db and Path(env_db).exists():
+                effective_db = Path(env_db)
+            elif DEFAULT_OSV_CACHE_DIR.is_dir() and any(DEFAULT_OSV_CACHE_DIR.glob("*.osv.json")):
+                effective_db = DEFAULT_OSV_CACHE_DIR
+        advisories = load_local_advisories(effective_db)
         imported = discover_imported_packages(context.target, context.files)
 
         by_pkg: dict[tuple[str, str], list[Advisory]] = {}
@@ -664,14 +677,18 @@ class SCAEngine(SecurityEngine):
             f"Analyzed {len(components)} dependency component(s) offline ({reachable_count} reachable via imports)."
         ]
         used_external_db = (
-            context.sca_advisory_db is not None
-            and context.sca_advisory_db.exists()
+            effective_db is not None
+            and effective_db.exists()
             and len(advisories) > len(_BUILTIN_ADVISORIES)
         )
-        if not used_external_db:
+        if used_external_db:
+            notes.append(
+                f"Loaded {len(advisories) - len(_BUILTIN_ADVISORIES)} offline OSV advisory record(s) from {effective_db}."
+            )
+        else:
             notes.append(
                 f"WARNING: SCA is using only the minimal built-in advisory DB ({len(_BUILTIN_ADVISORIES)} advisories). "
-                "Zero findings does NOT guarantee vulnerability-free dependencies; pass --osv-db <path> for full offline OSV coverage."
+                "Zero findings does NOT guarantee vulnerability-free dependencies; run `purpleguard osv-sync` or pass --osv-db <path> for full offline OSV coverage."
             )
 
         return EngineResult(

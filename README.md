@@ -112,6 +112,9 @@ python3 -m purpleguard scan path/to/repo --baseline .purpleguard-baseline.json
 # Generate local CycloneDX 1.5 or SPDX 2.3 SBOM
 python3 -m purpleguard sbom path/to/repo --format cyclonedx -o sbom.cdx.json
 
+# Opt-in offline OSV advisory cache sync (once; `purpleguard scan` itself stays 100% offline)
+python3 -m purpleguard osv-sync --ecosystems PyPI,npm,Go --output ~/.cache/purpleguard/osv
+
 # Post / deduplicate / auto-resolve inline MR or PR findings by fingerprint
 python3 -m purpleguard ci-comment --report report.json --platform gitlab --dry-run
 ```

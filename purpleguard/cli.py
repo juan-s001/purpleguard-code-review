@@ -31,6 +31,7 @@ from purpleguard.gate import (
 )
 from purpleguard.guardrails import GuardrailViolation, validate_pentest_scope
 from purpleguard.models import Severity
+from purpleguard.osv_sync import DEFAULT_OSV_CACHE_DIR, SUPPORTED_ECOSYSTEMS, sync_osv_ecosystems
 from purpleguard.reporters import (
     format_gitlab_sast,
     format_json,
@@ -207,6 +208,36 @@ def build_parser() -> argparse.ArgumentParser:
     rt_p.add_argument("--allow-remote", action="store_true", default=False)
     rt_p.add_argument("--output", "-o", type=Path, default=None)
 
+    # purpleguard osv-sync
+    osv_p = sub.add_parser(
+        "osv-sync",
+        help="Download official OSV.dev bulk advisories into a local offline cache (explicit opt-in; scan stays 100% offline).",
+    )
+    osv_p.add_argument(
+        "--ecosystems",
+        default="PyPI,npm,Go",
+        help=f"Comma-separated ecosystems to sync (supported: {', '.join(SUPPORTED_ECOSYSTEMS)}).",
+    )
+    osv_p.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        default=DEFAULT_OSV_CACHE_DIR,
+        help=f"Local cache directory for compact offline OSV bundles (default: {DEFAULT_OSV_CACHE_DIR}).",
+    )
+    osv_p.add_argument(
+        "--from-zip",
+        type=Path,
+        default=None,
+        help="Import from a local OSV bulk all.zip archive (air-gapped/offline mode; single ecosystem only).",
+    )
+    osv_p.add_argument(
+        "--timeout",
+        type=int,
+        default=60,
+        help="HTTP download timeout in seconds per ecosystem (default: 60).",
+    )
+
     # purpleguard ci-comment
     cc_p = sub.add_parser(
         "ci-comment",
@@ -337,6 +368,24 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return EXIT_PASS
         except GuardrailViolation as exc:
             print(f"Guardrail violation: {exc}", file=sys.stderr)
+            return EXIT_CONFIG_OR_GUARDRAIL_ERROR
+
+    if args.command == "osv-sync":
+        try:
+            ecos = _parse_csv(args.ecosystems) or []
+            summary = sync_osv_ecosystems(
+                ecosystems=ecos,
+                output_dir=args.output,
+                from_zip=args.from_zip,
+                timeout=args.timeout,
+            )
+            print(
+                f"Synced {summary['total_advisories']} offline OSV advisory record(s) "
+                f"for {', '.join(summary['ecosystems'].keys())} -> {summary['output_dir']}"
+            )
+            return EXIT_PASS
+        except (ValueError, OSError) as exc:
+            print(f"OSV sync error: {exc}", file=sys.stderr)
             return EXIT_CONFIG_OR_GUARDRAIL_ERROR
 
     if args.command == "ci-comment":
