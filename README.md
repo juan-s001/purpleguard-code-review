@@ -1,8 +1,15 @@
 # purpleguard-code-review
 
+[![PurpleGuard CI](https://github.com/juan-s001/purpleguard-code-review/actions/workflows/purpleguard-ci.yml/badge.svg)](https://github.com/juan-s001/purpleguard-code-review/actions/workflows/purpleguard-ci.yml)
+
 ![purpleguard-code-review hero](docs/images/hero.svg)
 
 **Local-first deterministic AppSec (7 engines) + portable, model-agnostic code review in one zero-dependency Python CLI.**
+
+```bash
+pip install purpleguard                  # zero-dependency CLI (`purpleguard` + `codereview`)
+pip install "purpleguard[treesitter]"    # optional Tree-sitter AST grammars (C/C++, JS, Go, Java)
+```
 
 `purpleguard-code-review` unifies two complementary layers without blurring their trust boundary:
 

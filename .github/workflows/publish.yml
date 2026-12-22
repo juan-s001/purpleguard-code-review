@@ -1,0 +1,97 @@
+name: Publish purpleguard to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-matrix:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run full unittest suite & repo validators
+        run: |
+          python3 -m unittest discover -s tests -q
+          python3 languages/validate.py
+          PYTHONPATH=. python3 adapters/smoke_test.py
+          python3 adapters/smoke_test.py
+          python3 -m purpleguard scan . --config purpleguard.toml --fail-on high
+
+  build-and-smoke:
+    needs: test-matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build sdist and wheel
+        run: |
+          python3 -m pip install --upgrade pip build twine
+          python3 -m build
+          python3 -m twine check dist/*
+
+      - name: Smoke-test installed wheel in isolated /tmp venv
+        run: |
+          python3 -m venv /tmp/pg-release-venv
+          /tmp/pg-release-venv/bin/pip install --no-deps dist/purpleguard-*.whl
+          cd /tmp
+          /tmp/pg-release-venv/bin/python -c '
+          import pathlib, site
+          from codereview import packs, protocol
+          sp = pathlib.Path(site.getsitepackages()[0])
+          for forbidden in ("languages", "standard", "protocol", "schemas", "prompts", "profiles"):
+              assert not (sp / forbidden).exists(), f"Top-level collision in site-packages: {forbidden}"
+          assert packs.BUNDLE_ROOT.name == "_bundle", packs.BUNDLE_ROOT
+          loaded = packs.load_builtin_packs()
+          assert len(loaded) >= 13, len(loaded)
+          assert (protocol.BUNDLE_ROOT / "protocol" / "escalation.yaml").is_file()
+          print(f"Release wheel smoke OK: {len(loaded)} packs loaded from {packs.BUNDLE_ROOT}")
+          '
+          /tmp/pg-release-venv/bin/purpleguard engines
+          /tmp/pg-release-venv/bin/codereview list-models
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-packages
+          path: dist/
+
+  publish-pypi:
+    needs: build-and-smoke
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-packages
+          path: dist/
+
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1

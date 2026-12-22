@@ -1,10 +1,18 @@
-# Changelog — code-review
+# Changelog — purpleguard-code-review
 
-All notable changes. Versions follow semver for the core engine
-(`codereview/`, `standard/`, `protocol/`, `schemas/`); language packs
-are versioned independently (see `languages/<pack>/CHANGELOG.md`).
+All notable changes. Versions follow semver for the unified `purpleguard`
+distribution (`purpleguard/` + `codereview/`); language packs are versioned
+independently (see `languages/<pack>/CHANGELOG.md`).
 
-## 1.1.0 — 2026-12-04 — traceability fixes, live-matrix runner, dogfood fixes, CI pilot
+## 1.1.0 — 2026-12-22 — PurpleGuard 7-Engine AppSec + PyPI Packaging (`purpleguard`)
+
+### PurpleGuard Deterministic Security Suite
+- **All 7 engines `[ready]`**: SAST (C/C++ AST + Python AST & inter-procedural taint + JS/TS/Go/Java multi-line taint & optional Tree-sitter), Secrets (providers, Google `AIza`, JWT, 40-char AWS secret, `--git-history`, strict redaction), IaC (Terraform graph, RDS/IAM, Dockerfile, Kubernetes PSS + `hostPath`/`docker.sock`/`:latest`/flow-style YAML/`cluster-admin`, CloudFormation), SCA (offline OSV ranges + `affected[].versions`, static import reachability, CycloneDX 1.5 & SPDX 2.3 SBOM, opt-in `purpleguard osv-sync`), localhost-safe DAST, test-only IAST (`sys.addaudithook`), and Assisted Pentest (asymmetric `SSH-ED25519` or `HMAC-SHA256` signed scope capped at 1–168h, OWASP WSTG plan, manual ledger, scoped retest).
+- **Real Upstream NIST Juliet C/C++ 1.3 Benchmark**: Evaluated on 400 real single-file pairs (800 files across 8 CWEs) — `0.760` recall, `0.869` precision, `0.115` FPR, **`0.811` F1** (`1.000` recall on `CWE-190`, `CWE-415`, `CWE-416`).
+- **Turnkey CI Gates**: SARIF 2.1.0 with multi-step `codeFlows`, GitLab SAST v15.0.7 reporter, `purpleguard ci-comment` inline MR/PR publisher, composite GitHub Action (`action.yml`), and reusable GitLab CI template (`templates/gitlab/purpleguard-sast.gitlab-ci.yml`).
+- **PyPI Packaging (`purpleguard`)**: Renamed distribution package to `purpleguard` (shipping both `purpleguard` and `codereview` CLIs), namespaced bundled assets under `codereview._bundle.*`, and added tag-triggered PyPI Trusted Publishing workflow (`.github/workflows/publish.yml`).
+
+### Earlier `codereview` 1.1.0 core highlights (2026-12-04)
 
 ### Unified verdict path (FR-7, FR-10)
 
