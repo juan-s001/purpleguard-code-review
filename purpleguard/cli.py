@@ -171,19 +171,21 @@ def build_parser() -> argparse.ArgumentParser:
     pt_p = sub.add_parser("pentest", help="Assisted human-in-the-loop pentest workflow (signed scope required).")
     pt_sub = pt_p.add_subparsers(dest="pentest_cmd", required=True)
 
-    sign_p = pt_sub.add_parser("sign-scope", help="Create an HMAC-SHA256 signed pentest scope file.")
+    sign_p = pt_sub.add_parser("sign-scope", help="Create a signed pentest scope file (asymmetric SSH-ED25519 or HMAC-SHA256).")
     sign_p.add_argument("--targets", required=True, help="Comma-separated authorized target origins (e.g. http://127.0.0.1:8080).")
     sign_p.add_argument("--methods", default="GET,HEAD,OPTIONS", help="Comma-separated allowed HTTP methods.")
     sign_p.add_argument("--signer", required=True, help="Authorized signer identity (email/name).")
     sign_p.add_argument("--valid-hours", type=int, default=24, help="Scope validity duration in hours (1-168).")
-    sign_p.add_argument("--key", required=True, help="Hex HMAC-SHA256 signing key.")
-    sign_p.add_argument("--key-id", default=None, help="Optional key identifier (defaults to sha256 fingerprint of --key).")
+    sign_p.add_argument("--ssh-key", type=Path, default=None, help="Path to SSH Ed25519 private key for asymmetric signing (recommended).")
+    sign_p.add_argument("--key", default=None, help="Hex HMAC-SHA256 signing key (symmetric fallback).")
+    sign_p.add_argument("--key-id", default=None, help="Optional key identifier (defaults to key SHA-256 fingerprint).")
     sign_p.add_argument("--output", "-o", type=Path, default=Path("pentest-scope.json"))
 
     plan_p = pt_sub.add_parser("plan", help="Generate an OWASP WSTG assisted pentest plan.")
     plan_p.add_argument("target", type=Path, help="Repository path to analyze for attack surface.")
     plan_p.add_argument("--scope", type=Path, required=True, help="Signed pentest scope JSON.")
-    plan_p.add_argument("--key", type=str, default=None, help="Hex verification key (or $PURPLEGUARD_SCOPE_KEY).")
+    plan_p.add_argument("--key", type=str, default=None, help="Hex HMAC verification key (or $PURPLEGUARD_SCOPE_KEY).")
+    plan_p.add_argument("--allowed-signers", type=Path, default=None, help="OpenSSH allowed_signers file for SSH-ED25519 scopes (or $PURPLEGUARD_ALLOWED_SIGNERS).")
     plan_p.add_argument("--format", choices=("markdown", "json"), default="markdown")
     plan_p.add_argument("--output", "-o", type=Path, default=None)
 
@@ -204,7 +206,8 @@ def build_parser() -> argparse.ArgumentParser:
     rt_p.add_argument("--previous-report", type=Path, required=True, help="Previous PurpleGuard JSON report.")
     rt_p.add_argument("--url", required=True, help="Target URL (must be in signed scope).")
     rt_p.add_argument("--scope", type=Path, required=True, help="Signed pentest scope JSON.")
-    rt_p.add_argument("--key", type=str, default=None, help="Hex verification key (or $PURPLEGUARD_SCOPE_KEY).")
+    rt_p.add_argument("--key", type=str, default=None, help="Hex HMAC verification key (or $PURPLEGUARD_SCOPE_KEY).")
+    rt_p.add_argument("--allowed-signers", type=Path, default=None, help="OpenSSH allowed_signers file for SSH-ED25519 scopes (or $PURPLEGUARD_ALLOWED_SIGNERS).")
     rt_p.add_argument("--allow-remote", action="store_true", default=False)
     rt_p.add_argument("--output", "-o", type=Path, default=None)
 
@@ -304,6 +307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     signer=args.signer,
                     valid_hours=args.valid_hours,
                     key_hex=args.key,
+                    ssh_key_path=args.ssh_key,
                     output_path=args.output,
                     key_id=args.key_id,
                 )
@@ -312,7 +316,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             if args.pentest_cmd == "plan":
                 key = args.key or os.environ.get("PURPLEGUARD_SCOPE_KEY")
-                scope = validate_pentest_scope(args.scope, key_hex=key)
+                allowed_signers = args.allowed_signers or (
+                    Path(os.environ["PURPLEGUARD_ALLOWED_SIGNERS"])
+                    if os.environ.get("PURPLEGUARD_ALLOWED_SIGNERS")
+                    else None
+                )
+                scope = validate_pentest_scope(
+                    args.scope,
+                    key_hex=key,
+                    allowed_signers_path=allowed_signers,
+                )
                 files = discover_files(args.target)
                 static_report = run_scan(args.target, selected_engines=["sast", "secrets", "iac", "sca"])
                 plan = generate_engagement_plan(
@@ -351,12 +364,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return EXIT_PASS
 
             if args.pentest_cmd == "retest":
-                key = args.key or os.environ.get("PURPLEGUARD_SCOPE_KEY") or ""
+                key = args.key or os.environ.get("PURPLEGUARD_SCOPE_KEY")
+                allowed_signers = args.allowed_signers or (
+                    Path(os.environ["PURPLEGUARD_ALLOWED_SIGNERS"])
+                    if os.environ.get("PURPLEGUARD_ALLOWED_SIGNERS")
+                    else None
+                )
                 retest = run_targeted_retest(
                     previous_report_path=args.previous_report,
                     target_url=args.url,
                     scope_path=args.scope,
                     key_hex=key,
+                    allowed_signers_path=allowed_signers,
                     allow_remote=args.allow_remote,
                 )
                 rendered = json.dumps(retest, indent=2) + "\n"

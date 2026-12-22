@@ -52,3 +52,36 @@ jobs:
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: purpleguard.sarif
+
+  packaging-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build wheel & verify isolated pip install
+        run: |
+          python3 -m pip install --upgrade pip setuptools wheel
+          python3 -m pip wheel --no-deps -w dist .
+          python3 -m venv /tmp/pg-venv
+          /tmp/pg-venv/bin/pip install --no-deps dist/purpleguard-*.whl
+          cd /tmp
+          /tmp/pg-venv/bin/python -c '
+          import pathlib, site
+          from codereview import packs, protocol
+          sp = pathlib.Path(site.getsitepackages()[0])
+          for forbidden in ("languages", "standard", "protocol", "schemas", "prompts", "profiles"):
+              assert not (sp / forbidden).exists(), f"Top-level collision in site-packages: {forbidden}"
+          assert packs.BUNDLE_ROOT.name == "_bundle", packs.BUNDLE_ROOT
+          loaded = packs.load_builtin_packs()
+          assert len(loaded) >= 13, len(loaded)
+          assert (protocol.BUNDLE_ROOT / "protocol" / "escalation.yaml").is_file()
+          print(f"Wheel smoke OK: {len(loaded)} language packs loaded from {packs.BUNDLE_ROOT}")
+          '
+          /tmp/pg-venv/bin/purpleguard engines
+          /tmp/pg-venv/bin/codereview list-models
