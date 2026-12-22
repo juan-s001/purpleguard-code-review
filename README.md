@@ -45,10 +45,10 @@ PurpleGuard publishes **both** real upstream NIST SARD Juliet C/C++ 1.3 results 
 
 | Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Speed |
 |---|---:|---:|---:|---:|---:|---:|
-| **Upstream NIST Juliet C/C++ 1.3** (400 real single-file pairs across 8 CWEs) | 400 (800) | **0.495** | **0.115** | **0.812** | **0.615** | ~600–800 files/sec |
-| ↳ *Upstream `CWE-415` (Double Free) / `CWE-416` (Use-After-Free)* | 100 (200) | **1.000** | **0.020** | **0.980** | **0.990** | ~1.0 ms/file |
-| ↳ *Upstream `CWE-134` / `CWE-404` / `CWE-401`* | 150 (300) | **0.627** | **0.240** | **0.723** | **0.671** | ~1.0 ms/file |
-| **Built-In Synthetic Regression Suite** (templates + 12 CVE-inspired patterns) | 220 (440) | **0.995** | **0.000** | **1.000** | **0.998** | ~2,000 files/sec |
+| **Upstream NIST Juliet C/C++ 1.3** (400 real single-file pairs across 8 CWEs) | 400 (800) | **0.760** | **0.115** | **0.869** | **0.811** | ~620–660 files/sec |
+| ↳ *Upstream `CWE-190` / `CWE-415` / `CWE-416`* | 150 (300) | **1.000** | **0.013** | **0.987** | **0.993** | ~1.2 ms/file |
+| ↳ *Upstream `CWE-122` / `CWE-121` / `CWE-134` / `CWE-404` / `CWE-401`* | 250 (500) | **0.616** | **0.176** | **0.778** | **0.688** | ~1.2 ms/file |
+| **Built-In Synthetic Regression Suite** (templates + 12 CVE-inspired patterns) | 220 (440) | **1.000** | **0.000** | **1.000** | **1.000** | ~2,000 files/sec |
 
 ```bash
 # Built-in synthetic regression suite

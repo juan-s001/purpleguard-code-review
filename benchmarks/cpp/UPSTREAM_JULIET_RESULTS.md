@@ -4,32 +4,32 @@
 
 - **PurpleGuard Version**: `1.1.0` (C/C++ AST Engine)
 - **Corpus**: **400 Upstream NIST Juliet C/C++ 1.3 pairs** (800 files total)
-- **Throughput**: **593–807 files/sec** (median `~1.0 ms/file`)
+- **Throughput**: **~620–660 files/sec** (median `~1.2 ms/file`)
 
 ## Aggregate Summary
 
 | Suite | Pairs | TP | FN | FP | TN | Recall (TPR) | FPR (Patched) | Precision | F1 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Upstream NIST Juliet C/C++ 1.3** | 400 | 198 | 202 | 46 | 354 | **0.495** | **0.115** | **0.812** | **0.615** |
+| **Upstream NIST Juliet C/C++ 1.3** | 400 | 304 | 96 | 46 | 354 | **0.760** | **0.115** | **0.869** | **0.811** |
 
 ## Breakdown by CWE
 
 | CWE | Category | TP | FN | FP | TN | Recall | FPR | Precision | F1 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `CWE-190` | Integer Overflow | 50 | 0 | 0 | 50 | **1.000** | **0.000** | **1.000** | **1.000** |
 | `CWE-415` | Double Free | 50 | 0 | 0 | 50 | **1.000** | **0.000** | **1.000** | **1.000** |
 | `CWE-416` | Use-After-Free | 50 | 0 | 2 | 48 | **1.000** | **0.040** | **0.962** | **0.980** |
+| `CWE-122` | Heap-Based Buffer Overflow | 32 | 18 | 0 | 50 | **0.640** | **0.000** | **1.000** | **0.781** |
 | `CWE-134` | Uncontrolled Format String | 36 | 14 | 18 | 32 | **0.720** | **0.360** | **0.667** | **0.692** |
 | `CWE-404` | Improper Resource Shutdown | 26 | 24 | 0 | 50 | **0.520** | **0.000** | **1.000** | **0.684** |
+| `CWE-121` | Stack-Based Buffer Overflow | 28 | 22 | 8 | 42 | **0.560** | **0.160** | **0.778** | **0.651** |
 | `CWE-401` | Memory Leak | 32 | 18 | 18 | 32 | **0.640** | **0.360** | **0.640** | **0.640** |
-| `CWE-121` | Stack-Based Buffer Overflow | 4 | 46 | 8 | 42 | 0.080 | 0.160 | 0.333 | 0.129 |
-| `CWE-122` | Heap-Based Buffer Overflow | 0 | 50 | 0 | 50 | 0.000 | 0.000 | 1.000 | 0.000 |
-| `CWE-190` | Integer Overflow | 0 | 50 | 0 | 50 | 0.000 | 0.000 | 1.000 | 0.000 |
 
 ## Honest Failure Analysis
 
-- **Strongest areas (`CWE-415`, `CWE-416`, `CWE-404`, `CWE-134`, `CWE-401`)**: Lifetime tracking (double-free & use-after-free), normal/early-return resource leak detection, and AST format-string analysis with constant-string tracking perform strongly across Juliet's control-flow variants (`01`–`18`).
-- **Remaining false positives (`CWE-134`, `CWE-401`, `CWE-416`)**: Primarily come from Juliet flow variants with indirect/runtime-determined control flow (`globalReturnsTrueOrFalse()`, `switch`, pointer-to-pointer indirection, or `static` helper globals) where conservative intra-procedural state merging over-approximates reachability.
-- **Low recall on `CWE-121`, `CWE-122`, `CWE-190`**: Upstream Juliet `CWE-121` (e.g., `CWE129` improper array index from `recv`/`fscanf`), `CWE-122` (`char_type_overrun_memcpy` struct-size mismatch), and `CWE-190` (`char_max_add` / `fscanf_multiply` without an allocation sink) rely on **symbolic value-range / abstract interpretation** and type-size resolution rather than allocation-sink taint tracking.
+- **Every CWE >= 0.64 F1**: Lifetime tracking (`CWE-415`/`CWE-416`), unguarded integer overflow (`CWE-190`), heap struct-field overrun & OOB indexing (`CWE-122`), stack OOB indexing (`CWE-121`), resource shutdown/leaks (`CWE-404`/`CWE-401`), and AST format strings (`CWE-134`) all run deterministically with zero external dependencies.
+- **Remaining false positives (`CWE-134`, `CWE-401`, `CWE-121`, `CWE-416`)**: Primarily come from Juliet flow variants with runtime-determined control flow (`globalReturnsTrueOrFalse()`, `switch`, pointer-to-pointer indirection, or `static` helper globals) where conservative intra-procedural state merging over-approximates reachability.
+- **Remaining false negatives (`CWE-121`, `CWE-122`, `CWE-404`)**: Primarily come from Windows-only API variants (`w32CreateFile`/`w32CloseHandle`), cross-function pointer-to-pointer indirection (`32`/`33`/`34` flow variants), and complex `recv`+`atoi` multi-block buffer parsing.
 
 ## Reproducing Locally
 

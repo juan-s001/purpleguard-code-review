@@ -128,6 +128,65 @@ class TestMultilangAstAndAliasing(unittest.TestCase):
                 locs = tr["codeFlows"][0]["threadFlows"][0]["locations"]
                 self.assertGreaterEqual(len(locs), 3)
 
+    def test_cpp_oob_index_struct_overrun_and_int_overflow_with_safe_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bad.c").write_text(
+                "#include <limits.h>\n"
+                "#include <stdlib.h>\n"
+                "#include <string.h>\n"
+                "struct S { char first[16]; void *second; };\n"
+                "void oob_stack(void) {\n"
+                "    int idx = 10;\n"
+                "    int buf[10] = {0};\n"
+                "    if (idx >= 0) { buf[idx] = 1; }\n"
+                "}\n"
+                "void struct_overrun(const char *src) {\n"
+                "    struct S *s = (struct S *)malloc(sizeof(struct S));\n"
+                "    memcpy(s->first, src, sizeof(*s));\n"
+                "    free(s);\n"
+                "}\n"
+                "int int_wrap(void) {\n"
+                "    char data = CHAR_MAX;\n"
+                "    char res = data + 1;\n"
+                "    return res;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "good.c").write_text(
+                "#include <limits.h>\n"
+                "#include <stdlib.h>\n"
+                "#include <string.h>\n"
+                "struct S { char first[16]; void *second; };\n"
+                "void oob_stack_safe(void) {\n"
+                "    int idx = 10;\n"
+                "    int buf[10] = {0};\n"
+                "    if (idx >= 0 && idx < (10)) { buf[idx] = 1; }\n"
+                "}\n"
+                "void struct_safe(const char *src) {\n"
+                "    struct S *s = (struct S *)malloc(sizeof(struct S));\n"
+                "    memcpy(s->first, src, sizeof(s->first));\n"
+                "    free(s);\n"
+                "}\n"
+                "int int_wrap_safe(void) {\n"
+                "    char data = CHAR_MAX;\n"
+                "    if (data < CHAR_MAX) { char res = data + 1; return res; }\n"
+                "    return 0;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            bad_rep = run_scan(root / "bad.c", selected_engines=["sast"])
+            bad_rules = {f.rule_id for f in bad_rep.findings}
+            self.assertIn("sast.cpp.cwe-121.oob-array-index", bad_rules)
+            self.assertIn("sast.cpp.cwe-122.struct-field-overrun", bad_rules)
+            self.assertIn("sast.cpp.cwe-190.integer-overflow", bad_rules)
+
+            good_rep = run_scan(root / "good.c", selected_engines=["sast"])
+            good_rules = {f.rule_id for f in good_rep.findings}
+            self.assertNotIn("sast.cpp.cwe-121.oob-array-index", good_rules)
+            self.assertNotIn("sast.cpp.cwe-122.struct-field-overrun", good_rules)
+            self.assertNotIn("sast.cpp.cwe-190.integer-overflow", good_rules)
+
 
 if __name__ == "__main__":
     unittest.main()
