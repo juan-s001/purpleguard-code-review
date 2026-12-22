@@ -183,7 +183,9 @@ class TestReviewRegressions(unittest.TestCase):
                 f for f in report.findings if f.location.path == "cmd.js" and f.rule_id == "sast.js.cwe-078.command-injection"
             ]
             self.assertEqual(len(js_cmd_findings), 1)
-            self.assertIn("sast.go.cwe-022.path-traversal", rules_by_file.get("serve.go", set()))
+            self.assertTrue(
+                bool({"sast.go.cwe-022.path-traversal", "sast.go.taint.cwe-022.path-traversal"} & rules_by_file.get("serve.go", set()))
+            )
             self.assertIn("sast.java.cwe-022.path-traversal", rules_by_file.get("Read.java", set()))
             self.assertIn("sast.cpp.cwe-415.double-free", rules_by_file.get("double_free.c", set()))
             self.assertNotIn("sast.cwe-078.command-injection", rules_by_file.get("safe_shell.py", set()))

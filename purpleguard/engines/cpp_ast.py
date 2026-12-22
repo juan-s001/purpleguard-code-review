@@ -1030,6 +1030,39 @@ class _CppAnalyzer:
         # status in {"ALLOCATED", "FREED", "NULLIFIED"}
         state: dict[str, tuple[str, int, int]] = {}
         raii_vars: set[str] = set()
+        aliases: dict[str, set[str]] = {}
+
+        def _unlink_alias(var: str) -> None:
+            for peer in list(aliases.pop(var, ())):
+                if peer in aliases:
+                    aliases[peer].discard(var)
+
+        def _link_alias(dst: str, src: str) -> None:
+            if dst == src:
+                return
+            _unlink_alias(dst)
+            group = {dst, src} | aliases.get(src, set())
+            for member in group:
+                aliases[member] = set(group) - {member}
+
+        def _extract_direct_ptr_rhs(rhs_toks: list[Token]) -> str | None:
+            # Strip leading C-style casts like `(char *)` or `(Node *)`
+            idx = 0
+            while idx < len(rhs_toks) and rhs_toks[idx].value == "(":
+                end_p = _find_matching(rhs_toks, idx, "(", ")")
+                if end_p <= idx:
+                    break
+                idx = end_p + 1
+            rem = rhs_toks[idx:]
+            if not rem:
+                return None
+            # Only direct pointer identifier / member copy (no arithmetic/calls)
+            if any(t.value in ("(", "+", "-", "*", "/", "&", "[") for t in rem):
+                return None
+            lval = _extract_lvalue_expr(rem)
+            if lval and lval not in ("NULL", "nullptr", "0"):
+                return lval
+            return None
 
         def walk(stmts: list[Any], cur_state: dict[str, tuple[str, int, int]]) -> dict[str, tuple[str, int, int]]:
             st_map = dict(cur_state)
@@ -1118,6 +1151,10 @@ class _CppAnalyzer:
                         else:
                             alloc_ln = prev[1] if prev else fn.start_line
                             st_map[fvar] = ("FREED", alloc_ln, st.line)
+                            for peer in aliases.get(fvar, ()):
+                                peer_prev = st_map.get(peer)
+                                peer_alloc = peer_prev[1] if peer_prev else alloc_ln
+                                st_map[peer] = ("FREED", peer_alloc, st.line)
 
                     # 2. Check for assignment / nullification / reallocation (including struct fields `obj->buf = NULL`)
                     lhs, rhs = _assigned_lhs(st)
@@ -1152,11 +1189,22 @@ class _CppAnalyzer:
                         rhs_txt = _tokens_to_text(rhs).strip()
                         rhs_calls = {c[0] for c in _extract_calls(rhs)}
                         if rhs_txt in ("NULL", "nullptr", "0", "(void *)0", "(void*)0"):
+                            _unlink_alias(lhs_lval)
                             st_map[lhs_lval] = ("NULLIFIED", st.line, 0)
                         elif (rhs_calls & _ALLOC_FUNCS) or any(t.value == "new" for t in rhs):
+                            _unlink_alias(lhs_lval)
                             st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
-                        elif lhs_lval in st_map and st_map[lhs_lval][0] == "FREED":
-                            st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
+                        else:
+                            src_ptr = _extract_direct_ptr_rhs(rhs)
+                            if src_ptr and src_ptr != lhs_lval:
+                                _link_alias(lhs_lval, src_ptr)
+                                if src_ptr in st_map:
+                                    st_map[lhs_lval] = st_map[src_ptr]
+                                else:
+                                    st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
+                            elif lhs_lval in st_map and st_map[lhs_lval][0] == "FREED":
+                                _unlink_alias(lhs_lval)
+                                st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
                     else:
                         # Non-assignment statement: check deref/call uses of freed pointers
                         for uvar in _deref_or_used_vars(st.tokens, set(self.free_helpers)):

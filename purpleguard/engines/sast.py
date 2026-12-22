@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from purpleguard.engines.cpp_ast import CPP_EXTENSIONS, scan_cpp_ast_file
+from purpleguard.engines.multilang_ast import MULTILANG_AST_EXTS, scan_multilang_ast_file
 from purpleguard.engines.sast_multilang import scan_multilang_file
 from purpleguard.engines.taint import analyze_interprocedural_taint
 from purpleguard.models import (
@@ -680,6 +681,14 @@ class SASTEngine(SecurityEngine):
                     for cf in cpp_findings:
                         for cwe in cf.cwe:
                             ast_covered.add((cf.location.path, cf.location.start_line, cwe))
+                elif suffix in MULTILANG_AST_EXTS:
+                    ast_findings, ast_err = scan_multilang_ast_file(file_path, rel_path)
+                    findings.extend(ast_findings)
+                    if ast_err:
+                        errors.append(ast_err)
+                    for af in ast_findings:
+                        for cwe in af.cwe:
+                            ast_covered.add((af.location.path, af.location.start_line, cwe))
 
                 ml_findings, ml_err = scan_multilang_file(file_path, rel_path)
                 has_cpp_fn_body = (
