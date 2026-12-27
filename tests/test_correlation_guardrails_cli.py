@@ -42,6 +42,7 @@ class TestCorrelation(unittest.TestCase):
             df.write_text(
                 "FROM python:3.12-slim\n"
                 "USER appuser\n"
+                "HEALTHCHECK CMD true\n"
                 f"ENV GITHUB_TOKEN={FAKE_GH_PAT}\n",
                 encoding="utf-8",
             )

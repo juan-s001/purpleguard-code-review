@@ -70,7 +70,7 @@ class TestPurpleGuardIntegration(unittest.TestCase):
             CodeFile(path="core/buf.c", content="strcpy(dst, src);\n", language="C"),
             CodeFile(
                 path="Dockerfile",
-                content=f"FROM python:3.12-slim\nUSER appuser\nENV GITHUB_TOKEN={FAKE_GH_PAT}\n",
+                content=f"FROM python:3.12-slim\nUSER appuser\nHEALTHCHECK CMD true\nENV GITHUB_TOKEN={FAKE_GH_PAT}\n",
                 language="Dockerfile",
             ),
         ]
