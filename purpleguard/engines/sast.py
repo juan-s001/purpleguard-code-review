@@ -650,6 +650,67 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Always verify JWT signatures using an explicit strong algorithm allowlist (e.g., HS256, RS256).",
                 )
 
+        # Hygiene Rule 15 (LOW): CWE-400 requests.* without timeout=
+        if resolved in (
+            "requests.get",
+            "requests.post",
+            "requests.put",
+            "requests.delete",
+            "requests.patch",
+            "requests.head",
+            "requests.request",
+        ):
+            if _kwarg_value(node, "timeout") is None:
+                self._add(
+                    rule_id="sast.cwe-400.http-missing-timeout",
+                    title="Outbound HTTP call missing explicit timeout",
+                    cwe="CWE-400",
+                    severity=Severity.LOW,
+                    confidence=0.88,
+                    node=node,
+                    summary=f"{resolved}() without timeout= can hang indefinitely and exhaust worker threads.",
+                    remediation="Pass an explicit timeout (e.g., timeout=(3.05, 10)).",
+                )
+
+        self.generic_visit(node)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
+        # Hygiene Rule 16 (LOW): CWE-703 bare `except: pass` or broad `except Exception: pass`
+        is_broad = node.type is None or (isinstance(node.type, ast.Name) and node.type.id in ("Exception", "BaseException"))
+        if is_broad and len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+            self._add(
+                rule_id="sast.cwe-703.bare-except-pass",
+                title="Overly broad exception silently swallowed (except: pass)",
+                cwe="CWE-703",
+                severity=Severity.LOW,
+                confidence=0.82,
+                node=node,
+                summary="Swallowing broad exceptions with `pass` hides runtime failures and security errors.",
+                remediation="Catch specific exception types and log or handle the error explicitly.",
+            )
+        self.generic_visit(node)
+
+    def visit_Assert(self, node: ast.Assert) -> None:
+        # Hygiene Rule 17 (INFO): CWE-617 assert used outside test modules
+        norm = self.rel_path.replace("\\", "/").lower()
+        name = norm.rsplit("/", 1)[-1]
+        is_test_file = (
+            norm.startswith("tests/")
+            or "/tests/" in norm
+            or name.startswith("test_")
+            or name.endswith("_test.py")
+        )
+        if not is_test_file:
+            self._add(
+                rule_id="sast.cwe-617.assert-in-code",
+                title="Assertion used in non-test code (stripped under python -O)",
+                cwe="CWE-617",
+                severity=Severity.INFO,
+                confidence=0.78,
+                node=node,
+                summary="Python `assert` statements are disabled when running with `-O`; never rely on them for validation or security checks.",
+                remediation="Replace runtime checks with explicit `if not ...: raise ValueError(...)`.",
+            )
         self.generic_visit(node)
 
 
