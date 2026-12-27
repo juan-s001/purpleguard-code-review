@@ -20,9 +20,11 @@ from typing import Any
 from purpleguard.models import (
     Evidence,
     Finding,
+    FlowStep,
     Location,
     Remediation,
     Severity,
+    build_trace,
     compute_fingerprint,
 )
 
@@ -394,15 +396,16 @@ def scan_multilang_ast_file(file_path: Path, rel_path: str) -> tuple[list[Findin
                 continue
             seen_keys.add(key)
 
-            trace_steps = [
-                {"path": rel_path, "line": ln, "message": desc} for ln, desc in tainted[tainted_arg]
-            ] + [
-                {
-                    "path": rel_path,
-                    "line": st.line,
-                    "message": f"Tainted '{tainted_arg}' reaches {cwe} sink",
-                }
-            ]
+            trace_steps = build_trace(
+                [FlowStep(path=rel_path, line=ln, message=desc) for ln, desc in tainted[tainted_arg]]
+                + [
+                    FlowStep(
+                        path=rel_path,
+                        line=st.line,
+                        message=f"Tainted '{tainted_arg}' reaches {cwe} sink",
+                    )
+                ]
+            )
             snip = _snippet(st.line)
             fp = compute_fingerprint(rule_id, rel_path, f"{cwe}|{snip}")
             findings.append(

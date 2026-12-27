@@ -696,8 +696,11 @@ class SASTEngine(SecurityEngine):
                     and "{" in file_path.read_text(encoding="utf-8", errors="ignore")
                 )
                 for mf in ml_findings:
-                    # cpp_ast handles CWE-134 inside function bodies with constant-string tracking
-                    if has_cpp_fn_body and mf.rule_id == "sast.c.cwe-134.format-string":
+                    # cpp_ast handles CWE-134 and constant-literal CWE-120 inside function bodies
+                    if has_cpp_fn_body and mf.rule_id in (
+                        "sast.c.cwe-134.format-string",
+                        "sast.c.cwe-120.buffer-overflow",
+                    ):
                         continue
                     # Deduplicate against C/C++ AST findings on the same (path, line, CWE)
                     if any((mf.location.path, mf.location.start_line, cwe) in ast_covered for cwe in mf.cwe):

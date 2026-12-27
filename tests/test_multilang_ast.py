@@ -187,6 +187,57 @@ class TestMultilangAstAndAliasing(unittest.TestCase):
             self.assertNotIn("sast.cpp.cwe-122.struct-field-overrun", good_rules)
             self.assertNotIn("sast.cpp.cwe-190.integer-overflow", good_rules)
 
+    def test_cjson_real_world_fp_fixes_and_python_taint_codeflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "real_safe.c").write_text(
+                "#include <limits.h>\n"
+                "#include <stdio.h>\n"
+                "#include <string.h>\n"
+                '#define TEST_DIR_PATH "inputs/"\n'
+                "typedef unsigned char *(*alloc_fn)(unsigned char *, size_t);\n"
+                "void helpers(char *out, const char *name, alloc_fn realloc_cb, unsigned char *buf) {\n"
+                "    size_t newsize = INT_MAX;\n"
+                "    unsigned char *next = (unsigned char*)realloc_cb(buf, newsize);\n"
+                "    (void)next;\n"
+                '    sprintf(out, TEST_DIR_PATH"%s", name);\n'
+                '    strcpy(out, "null");\n'
+                '    sprintf(out, "true");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            c_rep = run_scan(root / "real_safe.c", selected_engines=["sast"])
+            c_rules = {f.rule_id for f in c_rep.findings}
+            self.assertNotIn("sast.cpp.cwe-134.format-string", c_rules)
+            self.assertNotIn("sast.cpp.cwe-190.integer-overflow", c_rules)
+            # Constant-literal strcpy(out, "null") and sprintf(out, "true") must not trigger cwe-242
+            cwe242_lines = {
+                f.location.start_line
+                for f in c_rep.findings
+                if f.rule_id == "sast.cpp.cwe-242.unsafe-api"
+            }
+            self.assertNotIn(11, cwe242_lines)
+            self.assertNotIn(12, cwe242_lines)
+
+            (root / "taint_py.py").write_text(
+                "import os\n"
+                "def run_cmd(cmd):\n"
+                "    os.system(cmd)\n"
+                "def wrapper(c):\n"
+                "    run_cmd(c)\n"
+                "def handler(request):\n"
+                "    user_cmd = request.args.get('cmd')\n"
+                "    wrapper(user_cmd)\n",
+                encoding="utf-8",
+            )
+            py_rep = run_scan(root / "taint_py.py", selected_engines=["sast"])
+            sarif = json.loads(format_sarif(py_rep))
+            taint_results = [r for r in sarif["runs"][0]["results"] if ".taint." in r["ruleId"]]
+            self.assertGreaterEqual(len(taint_results), 1)
+            self.assertIn("codeFlows", taint_results[0])
+            locs = taint_results[0]["codeFlows"][0]["threadFlows"][0]["locations"]
+            self.assertGreaterEqual(len(locs), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

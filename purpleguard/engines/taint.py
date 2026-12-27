@@ -8,9 +8,11 @@ from dataclasses import dataclass, field
 from purpleguard.models import (
     Evidence,
     Finding,
+    FlowStep,
     Location,
     Remediation,
     Severity,
+    build_trace,
     compute_fingerprint,
 )
 
@@ -444,6 +446,36 @@ def analyze_interprocedural_taint(
                         if 1 <= lineno <= len(fn.source_lines)
                         else ""
                     )
+                    src_line = getattr(stmt, "lineno", lineno)
+                    flow_steps: list[FlowStep] = [
+                        FlowStep(
+                            path=fn.rel_path,
+                            line=src_line,
+                            message=f"Tainted input enters call chain in '{fn.name}'",
+                        )
+                    ]
+                    for hop in cflow.call_chain[:-1]:
+                        hop_fn = funcs.get(hop)
+                        hop_path = hop_fn.rel_path if hop_fn else fn.rel_path
+                        hop_line = getattr(hop_fn.node, "lineno", src_line) if hop_fn else src_line
+                        flow_steps.append(
+                            FlowStep(
+                                path=hop_path,
+                                line=hop_line,
+                                message=f"Taint propagates through '{hop}()'",
+                            )
+                        )
+                    if cflow.call_chain:
+                        sink_callee = funcs.get(cflow.call_chain[-1])
+                        sink_path = sink_callee.rel_path if sink_callee else fn.rel_path
+                        sink_line = getattr(sink_callee.node, "lineno", src_line) if sink_callee else src_line
+                        flow_steps.append(
+                            FlowStep(
+                                path=sink_path,
+                                line=sink_line,
+                                message=f"Taint reaches {cwe} sink '{cflow.sink_name}'",
+                            )
+                        )
                     fp = compute_fingerprint(rule_id, fn.rel_path, f"{fn.name}|{full_chain}")
                     findings.append(
                         Finding(
@@ -465,6 +497,7 @@ def analyze_interprocedural_taint(
                                     engine="sast",
                                     summary=f"Cross-function taint flow (depth {cflow.depth}): {full_chain}",
                                     snippet=snippet,
+                                    trace=build_trace(flow_steps),
                                 )
                             ],
                             remediation=Remediation(summary=remediation, rotate_first=False),

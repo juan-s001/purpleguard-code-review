@@ -77,6 +77,27 @@ class Location:
 
 
 @dataclass(frozen=True)
+class FlowStep:
+    """Shared representation of one source -> propagation -> sink step for SARIF codeFlows."""
+
+    path: str
+    line: int
+    message: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "line": self.line,
+            "message": self.message,
+        }
+
+
+def build_trace(steps: list[FlowStep] | tuple[FlowStep, ...]) -> tuple[dict[str, Any], ...]:
+    """Normalize a sequence of FlowStep objects into the canonical Evidence.trace tuple."""
+    return tuple(step.to_dict() for step in steps)
+
+
+@dataclass(frozen=True)
 class Evidence:
     engine: str
     summary: str

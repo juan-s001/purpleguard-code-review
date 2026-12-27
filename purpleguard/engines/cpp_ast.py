@@ -23,9 +23,11 @@ from typing import Any
 from purpleguard.models import (
     Evidence,
     Finding,
+    FlowStep,
     Location,
     Remediation,
     Severity,
+    build_trace,
     compute_fingerprint,
 )
 
@@ -153,6 +155,37 @@ class CppFunction:
     body: list[Any]
     start_line: int
     end_line: int
+
+
+def _extract_macro_strings(source: str) -> set[str]:
+    """Extract `#define NAME "literal"` string-literal macro names for format-string checks."""
+    str_macros: set[str] = set()
+    pat = re.compile(r'^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+"(?:\\.|[^"\\])*"\s*(?://.*|/\*.*\*/)?$')
+    for line in source.splitlines():
+        m = pat.match(line)
+        if m:
+            str_macros.add(m.group(1))
+    return str_macros
+
+
+def _has_binary_overflow_op(tokens: list[Token]) -> bool:
+    """Return True if tokens contain binary `+`, `*`, or `<<` arithmetic (ignoring pointer casts like `(char*)`)."""
+    n = len(tokens)
+    for i, t in enumerate(tokens):
+        if t.value in ("+", "<<"):
+            return True
+        if t.value == "*":
+            # Ignore unary/pointer-type `*` in casts `(unsigned char*)`, declarations, or leading derefs.
+            if i == 0 or i + 1 >= n:
+                continue
+            prev_t = tokens[i - 1]
+            next_t = tokens[i + 1]
+            if next_t.value in (")", ",", ";", "*", "]"):
+                continue
+            if prev_t.value in ("(", ",", "=", "return", "{", ";", "->", "."):
+                continue
+            return True
+    return False
 
 
 def _extract_macro_ints(source: str) -> dict[str, int]:
@@ -734,11 +767,13 @@ class _CppAnalyzer:
         source_lines: list[str],
         macros: dict[str, int],
         free_helpers: dict[str, set[int]] | None = None,
+        str_macros: set[str] | None = None,
     ) -> None:
         self.rel_path = rel_path
         self.source_lines = source_lines
         self.macros = macros
         self.free_helpers = free_helpers or {}
+        self.str_macros = str_macros or set()
         self.findings: list[Finding] = []
         self._seen_keys: set[tuple[str, int]] = set()
 
@@ -767,8 +802,8 @@ class _CppAnalyzer:
         self._seen_keys.add(key)
         snippet = self._snippet(lineno)
         fp = compute_fingerprint(rule_id, self.rel_path, f"{symbol}|{snippet}")
-        trace_steps = tuple(
-            {"path": self.rel_path, "line": ln, "message": msg} for ln, msg in trace
+        trace_steps = build_trace(
+            [FlowStep(path=self.rel_path, line=ln, message=msg) for ln, msg in trace]
         )
         self.findings.append(
             Finding(
@@ -949,7 +984,7 @@ class _CppAnalyzer:
                         rhs_txt = _tokens_to_text(rhs).strip()
 
                         # Check CWE-190 arithmetic on max-bound or untrusted ints BEFORE overwriting lhs
-                        has_overflow_op = any(t.value in ("+", "*") for t in rhs)
+                        has_overflow_op = _has_binary_overflow_op(rhs)
                         if has_overflow_op:
                             for v in rhs_ids:
                                 if v in overflow_guarded:
@@ -1166,7 +1201,7 @@ class _CppAnalyzer:
                             elif rhs_calls & _UNTRUSTED_LEN_FUNCS:
                                 tainted_sizes[lhs] = st.line
                             elif rhs_ids & set(tainted_sizes.keys()):
-                                has_arith = any(t.value in ("+", "*", "<<") for t in rhs)
+                                has_arith = _has_binary_overflow_op(rhs)
                                 src_var = next(iter(rhs_ids & set(tainted_sizes.keys())))
                                 if has_arith and src_var not in guarded_vars:
                                     overflow_vars[lhs] = (
@@ -1686,7 +1721,10 @@ class _CppAnalyzer:
                     fidx = _FORMAT_SINK_ARG_INDEX[fname]
                     if fidx < len(args) and args[fidx]:
                         fmt_toks = args[fidx]
-                        is_literal = all(t.kind == "STR" for t in fmt_toks)
+                        is_literal = all(
+                            t.kind == "STR" or (t.kind == "IDENT" and t.value in self.str_macros)
+                            for t in fmt_toks
+                        )
                         is_const_var = (
                             len(fmt_toks) == 1
                             and fmt_toks[0].kind == "IDENT"
@@ -1728,6 +1766,12 @@ class _CppAnalyzer:
 
                 # 5c. Unsafe unbounded C APIs (gets, strcpy, strcat, sprintf)
                 if fname in _UNSAFE_API_FUNCS:
+                    # Skip constant-literal copies like `strcpy(out, "null")` or `sprintf(buf, "null")`
+                    # (no dynamic source and no format arguments).
+                    if fname == "strcpy" and len(args) >= 2 and all(t.kind == "STR" for t in args[1]):
+                        continue
+                    if fname == "sprintf" and len(args) == 2 and all(t.kind == "STR" for t in args[1]):
+                        continue
                     cwe, desc, sev = _UNSAFE_API_FUNCS[fname]
                     self._emit(
                         rule_id="sast.cpp.cwe-242.unsafe-api",
@@ -1782,6 +1826,7 @@ def scan_cpp_ast_file(file_path: Path, rel_path: str) -> tuple[list[Finding], st
         return [], f"IO error reading {rel_path}: {exc}"
 
     macros = _extract_macro_ints(source)
+    str_macros = _extract_macro_strings(source)
     tokens = tokenize_cpp(source)
     functions = extract_functions(tokens)
     free_helpers = _discover_free_helpers(functions)
@@ -1791,6 +1836,7 @@ def scan_cpp_ast_file(file_path: Path, rel_path: str) -> tuple[list[Finding], st
         source_lines=source.splitlines(),
         macros=macros,
         free_helpers=free_helpers,
+        str_macros=str_macros,
     )
     for fn in functions:
         analyzer.analyze_function(fn)
