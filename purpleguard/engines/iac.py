@@ -181,6 +181,23 @@ class IaCEngine(SecurityEngine):
                     )
                 )
 
+            if re.search(r'\bhttp_tokens\s*=\s*"optional"', stripped):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.terraform.imdsv2-not-required",
+                        title="EC2 instance metadata does not enforce IMDSv2",
+                        cwe="CWE-918",
+                        severity=Severity.MEDIUM,
+                        confidence=0.92,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=current_resource,
+                        summary='http_tokens = "optional" allows SSRF attacks to read instance credentials via IMDSv1.',
+                        snippet=stripped,
+                        remediation='Set metadata_options { http_tokens = "required" } to enforce IMDSv2.',
+                    )
+                )
+
             if re.search(r'\bpublicly_accessible\s*=\s*true\b', stripped):
                 findings.append(
                     self._make_finding(
@@ -458,6 +475,25 @@ class IaCEngine(SecurityEngine):
                     summary="No non-root USER instruction found; container defaults to running as root.",
                     snippet=lines[first_from_line - 1].strip(),
                     remediation="Add a non-root USER instruction before ENTRYPOINT/CMD.",
+                )
+            )
+
+        if has_from and not any(
+            ln.strip().upper().startswith("HEALTHCHECK ") for ln in lines
+        ):
+            findings.append(
+                self._make_finding(
+                    rule_id="iac.dockerfile.healthcheck-missing",
+                    title="Dockerfile missing HEALTHCHECK instruction",
+                    cwe="CWE-703",
+                    severity=Severity.LOW,
+                    confidence=0.82,
+                    rel_path=rel_path,
+                    lineno=first_from_line,
+                    resource="dockerfile.healthcheck",
+                    summary="No HEALTHCHECK instruction defined (CIS Docker Benchmark 4.6).",
+                    snippet=lines[first_from_line - 1].strip(),
+                    remediation="Add a HEALTHCHECK CMD instruction to detect unresponsive containers.",
                 )
             )
 
@@ -808,5 +844,47 @@ class IaCEngine(SecurityEngine):
 
             if in_hostpath_indent is not None:
                 _flush_hostpath()
+
+            # CIS Kubernetes Benchmark controls (dangerous capabilities & missing seccompProfile)
+            if doc_is_k8s:
+                _DANGEROUS_CAPS = r"\b(?:ALL|SYS_ADMIN|NET_ADMIN|SYS_PTRACE|DAC_OVERRIDE|SYS_MODULE)\b"
+                for lineno, line in doc:
+                    stripped = line.strip()
+                    if stripped.startswith("#"):
+                        continue
+                    if re.search(r"^\s*-\s*[\"']?(?:ALL|SYS_ADMIN|NET_ADMIN|SYS_PTRACE|DAC_OVERRIDE|SYS_MODULE)[\"']?\s*$", line) or (
+                        re.search(r"\badd\s*:\s*\[", stripped) and re.search(_DANGEROUS_CAPS, stripped)
+                    ):
+                        findings.append(
+                            self._make_finding(
+                                rule_id="iac.k8s.dangerous-capabilities",
+                                title="Kubernetes container adds dangerous Linux capability",
+                                cwe="CWE-250",
+                                severity=Severity.HIGH,
+                                confidence=0.92,
+                                rel_path=rel_path,
+                                lineno=lineno,
+                                resource=doc_kind or "k8s.workload",
+                                summary="Adding privileged Linux capabilities (ALL/SYS_ADMIN/NET_ADMIN/SYS_PTRACE/etc.) weakens container isolation.",
+                                snippet=stripped,
+                                remediation="Drop ALL capabilities and add back only the minimal required set.",
+                            )
+                        )
+                if doc_kind in ("Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob") and "seccompProfile" not in doc_text:
+                    findings.append(
+                        self._make_finding(
+                            rule_id="iac.k8s.missing-seccomp-profile",
+                            title="Kubernetes workload missing seccompProfile",
+                            cwe="CWE-250",
+                            severity=Severity.LOW,
+                            confidence=0.84,
+                            rel_path=rel_path,
+                            lineno=doc[0][0],
+                            resource=doc_kind,
+                            summary="Workload does not declare securityContext.seccompProfile (CIS Kubernetes Benchmark 5.7.2).",
+                            snippet=doc[0][1].strip(),
+                            remediation="Set securityContext.seccompProfile.type: RuntimeDefault.",
+                        )
+                    )
 
         return findings
