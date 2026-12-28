@@ -268,6 +268,19 @@ def _make_dast_finding(
     )
 
 
+_SQL_ERROR_RE = re.compile(
+    r"(?i)(?:"
+    r"sqlite3\.OperationalError|SQLITE_ERROR|near \".*\": syntax error|unrecognized token|"
+    r"SQL syntax.*?MySQL|Warning.*?\bmysqli?_|\bMySQLSyntaxErrorException\b|"
+    r"PostgreSQL.*?ERROR|PG::SyntaxError|psycopg2\.errors\.|unterminated quoted string|"
+    r"ORA-\d{5}|Oracle error|"
+    r"Microsoft OLE DB Provider for SQL Server|Unclosed quotation mark after the character string|"
+    r"SQLSTATE\[[0-9A-Z]{5}\]"
+    r")"
+)
+_SQLI_PROBE_VALUE = "pg_sqli_probe'"
+
+
 class DASTEngine(SecurityEngine):
     engine_id = "dast"
     status = EngineStatus.READY
@@ -520,6 +533,32 @@ class DASTEngine(SecurityEngine):
                         remediation="Contextually HTML-escape all user-controlled values and enforce a strict CSP.",
                     )
                 )
+
+            # Safe, non-destructive error-based SQLi probe (single-quote syntax canary; read-only GET)
+            if not _SQL_ERROR_RE.search(resp.body):
+                sqli_url = f"{base_url}{route.path}?{urlencode({param_name: _SQLI_PROBE_VALUE})}"
+                sqli_resp = client.request(sqli_url)
+                if sqli_resp is not None:
+                    m_err = _SQL_ERROR_RE.search(sqli_resp.body)
+                    if m_err:
+                        err_sig = m_err.group(0)[:80]
+                        findings.append(
+                            _make_dast_finding(
+                                rule_id="dast.cwe-089.sql-error-probe",
+                                title=f"Error-based SQL Injection indicator on {route.path} ({param_name})",
+                                cwe="CWE-89",
+                                severity=Severity.HIGH,
+                                confidence=0.89,
+                                endpoint=f"GET {route.path}",
+                                parameter=param_name,
+                                source_path=route.source_file,
+                                summary=(
+                                    f"Benign syntax-quote probe on '{param_name}' triggered a database error "
+                                    f"signature ({err_sig!r}) absent from the baseline response."
+                                ),
+                                remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
+                            )
+                        )
 
         notes.append(
             f"DAST completed {client.requests_sent}/{client.max_requests} non-destructive probe(s) against {base_url}."
