@@ -42,7 +42,7 @@ When run together (`codereview review ... --purpleguard`), PurpleGuard’s deter
 - **Asymmetric correlation**: Corroborating engines (including external `--import-sarif` from Semgrep, Gitleaks, Checkov, Trivy, or CodeQL) upgrade findings to `CONFIRMED` with boosted confidence; **a DAST or IAST miss never deletes or downgrades a SAST finding**.
 - **Runtime interlocks**: DAST refuses non-loopback hosts unless explicitly allowlisted; IAST refuses to attach in production environments; Pentest refuses to run without an unexpired, cryptographically verified scope file.
 
-Full specifications: [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) · [docs/purpleguard/REQUIREMENTS.md](docs/purpleguard/REQUIREMENTS.md).
+Full specifications: [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) · [docs/purpleguard/REQUIREMENTS.md](docs/purpleguard/REQUIREMENTS.md) · [docs/purpleguard/DECISIONS.md](docs/purpleguard/DECISIONS.md).
 
 ---
 
