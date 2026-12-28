@@ -7,8 +7,9 @@
 **Local-first deterministic AppSec (7 engines) + portable, model-agnostic code review in one zero-dependency Python CLI.**
 
 ```bash
-pip install purpleguard                  # zero-dependency CLI (`purpleguard` + `codereview`)
-pip install "purpleguard[treesitter]"    # optional Tree-sitter AST grammars (C/C++, JS, Go, Java)
+# Install directly from GitHub (zero required dependencies; PyPI release pending)
+pip install "git+https://github.com/juan-s001/purpleguard-code-review.git"
+pip install "purpleguard[treesitter] @ git+https://github.com/juan-s001/purpleguard-code-review.git"
 ```
 
 `purpleguard-code-review` unifies two complementary layers without blurring their trust boundary:
