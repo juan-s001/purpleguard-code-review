@@ -10,7 +10,10 @@
 
 | Suite | Pairs | TP | FN | FP | TN | Recall (TPR) | FPR (Patched) | Precision | F1 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Upstream NIST Juliet C/C++ 1.3** | 400 | 304 | 96 | 46 | 354 | **0.760** | **0.115** | **0.869** | **0.811** |
+| **Upstream NIST Juliet C/C++ 1.3 (earlier local run)** | 400 | 304 | 96 | 46 | 354 | **0.760** | **0.115** | **0.869** | **0.811** |
+| **Upstream NIST Juliet C/C++ 1.3 (live CI `juliet-ci`)** | 400 | 223 | 177 | 25 | 375 | **0.557** | **0.062** | **0.899** | **0.688** |
+
+> **Honesty Note on CI Reproduction:** The `juliet-ci` job in `.github/workflows/purpleguard-ci.yml` reproduces 400 pairs live from `arichardson/juliet-test-suite-c` and enforces per-CWE non-regression floors via `benchmarks/cpp/check_juliet_floors.py`. The live CI sample is harder on `CWE-121`/`CWE-122`/`CWE-134`/`CWE-190` (`0.160`/`0.060`/`0.400`/`0.480` recall) and stronger on `CWE-401` (`0.840` recall, `0.140` FPR) with identical `CWE-415` (`1.000`), `CWE-416` (`1.000`), and `CWE-404` (`0.520`). Treat the **live CI row** as the canonical reproducible baseline.
 
 ## Breakdown by CWE
 
