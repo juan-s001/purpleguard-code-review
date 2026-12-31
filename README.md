@@ -12,7 +12,8 @@ Includes an optional companion CLI — **`codereview`** — for model-agnostic P
 ```bash
 # Install from PyPI (zero required dependencies, Python 3.11+)
 pip install purpleguard
-pip install "purpleguard[treesitter]"
+pipx install purpleguard               # isolated CLI install (recommended)
+pip install "purpleguard[treesitter]"  # optional Tree-sitter extra
 ```
 
 ### Trust Boundary (Two Tools, Separate Guarantees)

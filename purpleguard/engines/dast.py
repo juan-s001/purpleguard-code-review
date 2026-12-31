@@ -17,6 +17,7 @@ import http.client
 import json
 from pathlib import Path
 import re
+import secrets
 import time
 from typing import Any
 from urllib.parse import urlencode, urljoin, urlparse
@@ -467,6 +468,7 @@ class DASTEngine(SecurityEngine):
             )
 
         # 6. Inspect discovered routes + root for stack traces, PII leakage, and benign canary reflection
+        run_canary = f"pgc{secrets.token_hex(4)}"
         routes = discover_api_routes(context.target, context.files)
         probe_routes = [DiscoveredRoute(path="/", query_param="q")] + routes[:10]
         checked_paths: set[str] = set()
@@ -477,7 +479,7 @@ class DASTEngine(SecurityEngine):
             checked_paths.add(route.path)
 
             param_name = route.query_param or "q"
-            probe_url = f"{base_url}{route.path}?{urlencode({param_name: _CANARY})}"
+            probe_url = f"{base_url}{route.path}?{urlencode({param_name: run_canary})}"
             resp = client.request(probe_url)
             if resp is None:
                 continue
@@ -518,7 +520,7 @@ class DASTEngine(SecurityEngine):
 
             # Benign canary reflection in HTML response (reflected XSS indicator)
             ctype = resp.headers.get("content-type", "").lower()
-            if "text/html" in ctype and _CANARY in resp.body:
+            if "text/html" in ctype and run_canary in resp.body:
                 findings.append(
                     _make_dast_finding(
                         rule_id="dast.reflected-input-html",
@@ -529,18 +531,20 @@ class DASTEngine(SecurityEngine):
                         endpoint=f"GET {route.path}",
                         parameter=param_name,
                         source_path=route.source_file,
-                        summary=f"Benign canary value in parameter '{param_name}' was reflected verbatim in text/html response.",
+                        summary=f"Benign per-run canary value in parameter '{param_name}' was reflected verbatim in text/html response.",
                         remediation="Contextually HTML-escape all user-controlled values and enforce a strict CSP.",
                     )
                 )
 
             # Safe, non-destructive error-based SQLi probe (single-quote syntax canary; read-only GET)
+            error_sqli_found = False
             if not _SQL_ERROR_RE.search(resp.body):
                 sqli_url = f"{base_url}{route.path}?{urlencode({param_name: _SQLI_PROBE_VALUE})}"
                 sqli_resp = client.request(sqli_url)
                 if sqli_resp is not None:
                     m_err = _SQL_ERROR_RE.search(sqli_resp.body)
                     if m_err:
+                        error_sqli_found = True
                         err_sig = m_err.group(0)[:80]
                         findings.append(
                             _make_dast_finding(
@@ -556,6 +560,37 @@ class DASTEngine(SecurityEngine):
                                     f"Benign syntax-quote probe on '{param_name}' triggered a database error "
                                     f"signature ({err_sig!r}) absent from the baseline response."
                                 ),
+                                snippet=f"GET {route.path}?{urlencode({param_name: _SQLI_PROBE_VALUE})} -> HTTP {sqli_resp.status}",
+                                remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
+                            )
+                        )
+
+            # Safe, non-destructive boolean differential SQLi probe (1 vs 1 AND 1=1 vs 1 AND 1=2)
+            if not error_sqli_found and route.path != "/":
+                base_num_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1'})}")
+                true_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=1'})}")
+                false_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=2'})}")
+                if base_num_resp is not None and true_resp is not None and false_resp is not None:
+                    base_sig = (base_num_resp.status, len(base_num_resp.body))
+                    true_sig = (true_resp.status, len(true_resp.body))
+                    false_sig = (false_resp.status, len(false_resp.body))
+                    if base_sig == true_sig and true_sig != false_sig:
+                        findings.append(
+                            _make_dast_finding(
+                                rule_id="dast.cwe-089.sql-boolean-probe",
+                                title=f"Boolean-based SQL Injection differential on {route.path} ({param_name})",
+                                cwe="CWE-89",
+                                severity=Severity.HIGH,
+                                confidence=0.86,
+                                endpoint=f"GET {route.path}",
+                                parameter=param_name,
+                                source_path=route.source_file,
+                                summary=(
+                                    f"Parameter '{param_name}' returned baseline-matching response for '1 AND 1=1' "
+                                    f"(HTTP {true_sig[0]}, {true_sig[1]}B) but diverged for '1 AND 1=2' "
+                                    f"(HTTP {false_sig[0]}, {false_sig[1]}B)."
+                                ),
+                                snippet=f"GET {route.path}?{param_name}=1+AND+1=1 ({true_sig[0]}/{true_sig[1]}B) vs 1+AND+1=2 ({false_sig[0]}/{false_sig[1]}B)",
                                 remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
                             )
                         )

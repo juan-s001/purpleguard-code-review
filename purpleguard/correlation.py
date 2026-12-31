@@ -21,11 +21,35 @@ _CWE_FAMILIES: dict[str, str] = {
     "CWE-918": "ssrf",
     "CWE-611": "xxe",
     "CWE-295": "tls-validation",
+    "CWE-639": "authz",
+    "CWE-862": "authz",
+    "CWE-863": "authz",
+    "CWE-352": "csrf",
+    "CWE-601": "open-redirect",
 }
 
 
 def _cwe_families(cwes: list[str]) -> set[str]:
     return {_CWE_FAMILIES.get(c, c) for c in cwes}
+
+
+def _normalise_endpoint(ep: str) -> str:
+    """Normalise an endpoint string for cross-engine matching (strip method/query, collapse IDs)."""
+    path = ep.strip().split()[-1].split("?", 1)[0].rstrip("/") or "/"
+    parts: list[str] = []
+    for seg in path.strip("/").split("/"):
+        if not seg:
+            continue
+        if (
+            seg.isdigit()
+            or seg.startswith(":")
+            or (seg.startswith("<") and seg.endswith(">"))
+            or (seg.startswith("{") and seg.endswith("}"))
+        ):
+            parts.append("{id}")
+        else:
+            parts.append(seg)
+    return "/" + "/".join(parts)
 
 
 def _lines_overlap(a: Finding, b: Finding, tolerance: int = 1) -> bool:
@@ -59,7 +83,7 @@ def _can_correlate(a: Finding, b: Finding) -> bool:
         if (a.location.kind == "endpoint") != (b.location.kind == "endpoint"):
             src, ep = (a, b) if b.location.kind == "endpoint" else (b, a)
             if src.location.symbol and ep.location.endpoint:
-                ep_parts = ep.location.endpoint.strip().split()[-1].strip("/").split("/")
+                ep_parts = _normalise_endpoint(ep.location.endpoint).strip("/").split("/")
                 if src.location.symbol in ep_parts:
                     return True
 
@@ -67,7 +91,7 @@ def _can_correlate(a: Finding, b: Finding) -> bool:
     if (
         a.location.endpoint
         and b.location.endpoint
-        and a.location.endpoint == b.location.endpoint
+        and _normalise_endpoint(a.location.endpoint) == _normalise_endpoint(b.location.endpoint)
         and (
             not a.location.parameter
             or not b.location.parameter
