@@ -41,20 +41,20 @@ def main(argv: list[str]) -> int:
 
     if agg["recall"] < 0.54:
         failures.append(f"Overall recall {agg['recall']:.3f} < floor 0.540")
-    if agg["precision"] < 0.85:
-        failures.append(f"Overall precision {agg['precision']:.3f} < floor 0.850")
-    if agg["f1"] < 0.67:
-        failures.append(f"Overall F1 {agg['f1']:.3f} < floor 0.670")
+    if agg["precision"] < 0.90:
+        failures.append(f"Overall precision {agg['precision']:.3f} < floor 0.900")
+    if agg["f1"] < 0.69:
+        failures.append(f"Overall F1 {agg['f1']:.3f} < floor 0.690")
 
     for cwe, floor in PER_CWE_RECALL_FLOORS.items():
         r = per_cwe.get(cwe, {}).get("recall", 0.0)
         if r < floor:
             failures.append(f"{cwe} recall {r:.3f} < floor {floor:.3f}")
 
-    for cwe in ("CWE-134", "CWE-401"):
+    for cwe, ceiling in (("CWE-134", 0.25), ("CWE-401", 0.05)):
         fpr = per_cwe.get(cwe, {}).get("fpr", 1.0)
-        if fpr > 0.25:
-            failures.append(f"{cwe} FPR {fpr:.3f} > ceiling 0.250")
+        if fpr > ceiling:
+            failures.append(f"{cwe} FPR {fpr:.3f} > ceiling {ceiling:.3f}")
 
     if failures:
         for msg in failures:

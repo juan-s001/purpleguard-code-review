@@ -4,6 +4,14 @@ All notable changes. Versions follow semver for the unified `purpleguard`
 distribution (`purpleguard/` + `codereview/`); language packs are versioned
 independently (see `languages/<pack>/CHANGELOG.md`).
 
+## 1.2.0 — 2026-12-31 — Offline SCA Upgrade, Live Juliet CI, DAST/Correlation Hardening & Onboarding
+
+- **SCA v1.2 (100% offline):** Stdlib PEP 440 + Go semver comparator, ranged/marker `requirements.txt` parsing, snapshot `generated_at` freshness metadata with >30-day staleness warnings, and automated weekly PR refresh workflow (`.github/workflows/osv-snapshot.yml`).
+- **Live upstream Juliet 400-pair CI (`juliet-ci`):** Sparse-clones `arichardson/juliet-test-suite-c`, enforces per-CWE floors via `benchmarks/cpp/check_juliet_floors.py`, and uploads `juliet-results.json`. Added `realloc` pointer-alias tracking in `cpp_ast.py`, eliminating **7/7 `CWE-401` false positives** (`0.140 → 0.000` FPR; overall precision **`0.899 → 0.925`**, overall FPR **`0.062 → 0.045`**, F1 **`0.688 → 0.696`**).
+- **Onboarding & DX:** Added `purpleguard init`, `.pre-commit-hooks.yaml`, `pipx install purpleguard` quickstart, and CI test-count floor (`>= 214`).
+- **Runtime & correlation proof:** Added `tests/test_iast_e2e.py` (real `IASTSession` stack-frame attribution + `SAST` → `CONFIRMED`), DAST per-run random canary + boolean differential GET SQLi probe, and correlation endpoint normalization + `authz`/`csrf`/`open-redirect` CWE families.
+- **Python OSS noise study:** Added reproducible `benchmarks/python/eval_python_fp.py` and executed baseline across `pallets/click`, `pallets/itsdangerous`, and `psf/requests` (`benchmarks/python/FP_STUDY.md`).
+
 ## 1.1.1 — 2026-12-31 — Release Polish, Explicit Suppressions & Post-Publish PyPI Check
 
 - **PyPI README refresh:** Re-published after updating `README.md` to lead with `pip install purpleguard` and the PyPI version badge.

@@ -1561,32 +1561,48 @@ class _CppAnalyzer:
         st: SimpleStmt,
         acquired: dict[str, tuple[int, str, set[str]]],
         released: set[str],
+        aliases: dict[str, set[str]] | None = None,
     ) -> None:
+        newly_released: set[str] = set()
         for fname, args, _ in _extract_calls(st.tokens):
             if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
                 var = args[0][0].value
                 if var in acquired and fname in acquired[var][2]:
-                    released.add(var)
-        released.update(_freed_vars_in_stmt(st, self.free_helpers))
+                    newly_released.add(var)
+        newly_released.update(_freed_vars_in_stmt(st, self.free_helpers))
+        if aliases:
+            for v in list(newly_released):
+                newly_released.update(aliases.get(v, set()))
+        released.update(newly_released)
 
     def _record_stmt_acquisitions(
         self,
         st: SimpleStmt,
         acquired: dict[str, tuple[int, str, set[str]]],
         released: set[str],
+        aliases: dict[str, set[str]] | None = None,
     ) -> None:
         lhs, rhs = _assigned_lhs(st)
         if not (lhs and rhs):
             return
         rhs_calls = {c[0] for c in _extract_calls(rhs)}
+        matched_acq = False
         for acq_fn, (cwe, cleanups) in _RESOURCE_ACQUIRE_FUNCS.items():
             if acq_fn in rhs_calls:
                 acquired[lhs] = (st.line, cwe, cleanups)
                 released.discard(lhs)
+                matched_acq = True
                 break
         if any(t.value == "new" for t in rhs):
             acquired[lhs] = (st.line, "CWE-401", {"delete"})
             released.discard(lhs)
+            matched_acq = True
+        if not matched_acq and aliases is not None:
+            rhs_idents = [t.value for t in rhs if t.kind == "IDENT"]
+            if len(rhs_idents) == 1 and rhs_idents[0] in acquired:
+                src = rhs_idents[0]
+                aliases.setdefault(lhs, set()).add(src)
+                aliases.setdefault(src, set()).add(lhs)
 
     def _emit_resource_leak(
         self,
@@ -1628,11 +1644,12 @@ class _CppAnalyzer:
         released: set[str],
         escaped: set[str],
         label_released: dict[str, set[str]],
+        aliases: dict[str, set[str]],
     ) -> None:
         branch_released = set(released)
         for st in branch:
             if isinstance(st, SimpleStmt):
-                self._record_stmt_releases(st, acquired, branch_released)
+                self._record_stmt_releases(st, acquired, branch_released, aliases)
                 if len(st.tokens) >= 2 and st.tokens[0].value == "goto" and st.tokens[1].kind == "IDENT":
                     target_lbl = st.tokens[1].value
                     skip = cond_ids | branch_released | label_released.get(target_lbl, set()) | escaped
@@ -1682,42 +1699,44 @@ class _CppAnalyzer:
         released: set[str],
         escaped: set[str],
         label_released: dict[str, set[str]],
+        aliases: dict[str, set[str]],
     ) -> None:
         for st in stmts:
             if isinstance(st, BlockStmt):
-                self._walk_leak_stmts(fn, st.stmts, in_top_level, acquired, released, escaped, label_released)
+                self._walk_leak_stmts(fn, st.stmts, in_top_level, acquired, released, escaped, label_released, aliases)
             elif isinstance(st, SimpleStmt):
                 if _RAII_PAT.search(st.text):
                     continue
-                self._record_stmt_acquisitions(st, acquired, released)
-                self._record_stmt_releases(st, acquired, released)
+                self._record_stmt_acquisitions(st, acquired, released, aliases)
+                self._record_stmt_releases(st, acquired, released, aliases)
             elif isinstance(st, IfStmt):
                 cond_val = _eval_const_cond(st.cond_text)
                 if cond_val is True:
-                    self._walk_leak_stmts(fn, st.then_body, in_top_level, acquired, released, escaped, label_released)
+                    self._walk_leak_stmts(fn, st.then_body, in_top_level, acquired, released, escaped, label_released, aliases)
                     continue
                 if cond_val is False:
                     if st.else_body:
-                        self._walk_leak_stmts(fn, st.else_body, in_top_level, acquired, released, escaped, label_released)
+                        self._walk_leak_stmts(fn, st.else_body, in_top_level, acquired, released, escaped, label_released, aliases)
                     continue
                 if in_top_level:
                     cond_ids = _idents_in(st.cond_tokens)
-                    self._check_branch_for_early_return_leak(fn, st.then_body, cond_ids, acquired, released, escaped, label_released)
+                    self._check_branch_for_early_return_leak(fn, st.then_body, cond_ids, acquired, released, escaped, label_released, aliases)
                     if st.else_body:
-                        self._check_branch_for_early_return_leak(fn, st.else_body, cond_ids, acquired, released, escaped, label_released)
-                self._walk_leak_stmts(fn, st.then_body, False, acquired, released, escaped, label_released)
+                        self._check_branch_for_early_return_leak(fn, st.else_body, cond_ids, acquired, released, escaped, label_released, aliases)
+                self._walk_leak_stmts(fn, st.then_body, False, acquired, released, escaped, label_released, aliases)
                 if st.else_body:
-                    self._walk_leak_stmts(fn, st.else_body, False, acquired, released, escaped, label_released)
+                    self._walk_leak_stmts(fn, st.else_body, False, acquired, released, escaped, label_released, aliases)
             elif isinstance(st, LoopStmt):
-                self._walk_leak_stmts(fn, st.body, False, acquired, released, escaped, label_released)
+                self._walk_leak_stmts(fn, st.body, False, acquired, released, escaped, label_released, aliases)
 
     def _analyze_resource_leaks(self, fn: CppFunction) -> None:
         acquired: dict[str, tuple[int, str, set[str]]] = {}
         released: set[str] = set()
+        aliases: dict[str, set[str]] = {}
         escaped = self._collect_escaped_handles(fn)
         label_released = self._collect_label_releases(fn)
 
-        self._walk_leak_stmts(fn, fn.body, True, acquired, released, escaped, label_released)
+        self._walk_leak_stmts(fn, fn.body, True, acquired, released, escaped, label_released, aliases)
 
         for var, (acq_line, cwe, cleanup_set) in acquired.items():
             if var in released or var in escaped:
