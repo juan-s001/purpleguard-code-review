@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 import re
 
@@ -24,6 +25,177 @@ _DOCKER_SECRET_RE = re.compile(
     r"""^\s*(?:ENV|ARG)\s+([A-Z0-9_]*(?:PASSWORD|SECRET|API_KEY|TOKEN|PRIVATE_KEY)[A-Z0-9_]*)(?:\s*=\s*|\s+)(.+?)\s*$""",
     re.IGNORECASE,
 )
+
+# Prefix allowing block-style (`key:`), list item (`- key:`), or flow-style (`{key:`, `, key:`).
+_YAML_KV = r"(?:^|[\s{,\-])"
+_RUNTIME_SOCK_RE = re.compile(r"(?:docker\.sock|containerd\.sock|crio\.sock)")
+_HOSTPATH_KEY_RE = re.compile(_YAML_KV + r"hostPath\s*:")
+_IMAGE_KEY_RE = re.compile(_YAML_KV + r"image\s*:\s*[\"']?([^\s,\"'}\]]+)[\"']?")
+_TOP_KIND_RE = re.compile(r"^kind\s*:\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?")
+_ANY_KIND_RE = re.compile(_YAML_KV + r"kind\s*:\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?")
+_DANGEROUS_CAPS_VALUE = r"(?:ALL|SYS_ADMIN|NET_ADMIN|SYS_PTRACE|DAC_OVERRIDE|SYS_MODULE)"
+_DANGEROUS_CAPS_ITEM_RE = re.compile(rf"^\s*-\s*[\"']?{_DANGEROUS_CAPS_VALUE}[\"']?\s*$")
+_DANGEROUS_CAPS_INLINE_RE = re.compile(rf"\b{_DANGEROUS_CAPS_VALUE}\b")
+_CAPS_ADD_FLOW_RE = re.compile(r"\badd\s*:\s*\[")
+_K8S_WORKLOAD_KINDS = frozenset({"Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"})
+
+
+@dataclass(frozen=True)
+class _YamlLineRule:
+    rule_id: str
+    title: str
+    cwe: str
+    severity: Severity
+    confidence: float
+    pattern: re.Pattern[str]
+    resource: str | None
+    summary: str
+    remediation: str
+    allowed_kinds: frozenset[str] | None = None
+
+
+_K8S_LINE_RULES: tuple[_YamlLineRule, ...] = (
+    _YamlLineRule(
+        rule_id="iac.k8s.privileged-container",
+        title="Kubernetes container runs in privileged mode",
+        cwe="CWE-250",
+        severity=Severity.CRITICAL,
+        confidence=0.96,
+        pattern=re.compile(_YAML_KV + r"privileged\s*:\s*true\b", re.IGNORECASE),
+        resource=None,
+        summary="securityContext.privileged: true grants full host capabilities.",
+        remediation="Set privileged: false and drop unnecessary Linux capabilities.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.k8s.run-as-root",
+        title="Kubernetes container configured to run as root",
+        cwe="CWE-250",
+        severity=Severity.HIGH,
+        confidence=0.92,
+        pattern=re.compile(_YAML_KV + r"(?:runAsUser\s*:\s*0\b|runAsNonRoot\s*:\s*false\b)", re.IGNORECASE),
+        resource=None,
+        summary="Container securityContext permits running as UID 0 (root).",
+        remediation="Set runAsNonRoot: true and specify a non-zero runAsUser.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.k8s.host-namespace",
+        title="Kubernetes workload shares host namespace",
+        cwe="CWE-250",
+        severity=Severity.HIGH,
+        confidence=0.94,
+        pattern=re.compile(_YAML_KV + r"(?:hostNetwork|hostPID|hostIPC)\s*:\s*true\b", re.IGNORECASE),
+        resource=None,
+        summary="Sharing hostNetwork/hostPID/hostIPC breaks container isolation.",
+        remediation="Remove hostNetwork/hostPID/hostIPC or set them to false.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.k8s.privilege-escalation",
+        title="Kubernetes container allows privilege escalation",
+        cwe="CWE-269",
+        severity=Severity.HIGH,
+        confidence=0.94,
+        pattern=re.compile(_YAML_KV + r"allowPrivilegeEscalation\s*:\s*true\b", re.IGNORECASE),
+        resource=None,
+        summary="allowPrivilegeEscalation: true permits setuid/capability escalation.",
+        remediation="Set securityContext.allowPrivilegeEscalation: false.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.k8s.writable-rootfs",
+        title="Kubernetes container uses writable root filesystem",
+        cwe="CWE-732",
+        severity=Severity.MEDIUM,
+        confidence=0.90,
+        pattern=re.compile(_YAML_KV + r"readOnlyRootFilesystem\s*:\s*false\b", re.IGNORECASE),
+        resource=None,
+        summary="readOnlyRootFilesystem: false allows runtime binary/config tampering.",
+        remediation="Set securityContext.readOnlyRootFilesystem: true and mount emptyDir for temp paths.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.k8s.cluster-admin-binding",
+        title="Kubernetes RBAC binds overly privileged cluster-admin role",
+        cwe="CWE-269",
+        severity=Severity.CRITICAL,
+        confidence=0.95,
+        pattern=re.compile(_YAML_KV + r"name\s*:\s*[\"']?cluster-admin[\"']?(?:\s|[},]|$)"),
+        resource=None,
+        summary="Binding cluster-admin grants unrestricted cluster-wide administrative access.",
+        remediation="Create a least-privilege Role/ClusterRole scoped to specific resources and verbs.",
+        allowed_kinds=frozenset({"ClusterRoleBinding", "RoleBinding"}),
+    ),
+)
+
+_CFN_LINE_RULES: tuple[_YamlLineRule, ...] = (
+    _YamlLineRule(
+        rule_id="iac.cfn.public-s3-acl",
+        title="CloudFormation S3 bucket configured with public ACL",
+        cwe="CWE-732",
+        severity=Severity.HIGH,
+        confidence=0.95,
+        pattern=re.compile(_YAML_KV + r"AccessControl\s*:\s*[\"']?PublicRead(?:Write)?[\"']?\b"),
+        resource="AWS::S3::Bucket",
+        summary="S3 bucket AccessControl allows public read/write access.",
+        remediation="Set AccessControl: Private and configure PublicAccessBlockConfiguration.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.cfn.open-cidr-ingress",
+        title="CloudFormation SecurityGroup allows 0.0.0.0/0 ingress",
+        cwe="CWE-284",
+        severity=Severity.HIGH,
+        confidence=0.90,
+        pattern=re.compile(_YAML_KV + r"CidrIp\s*:\s*['\"]?0\.0\.0\.0/0['\"]?(?:\s|[},]|$)"),
+        resource="AWS::EC2::SecurityGroup",
+        summary="Security group ingress rule allows traffic from any IPv4 address.",
+        remediation="Restrict CidrIp to specific trusted CIDRs or security group references.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.cfn.unencrypted-storage",
+        title="CloudFormation storage encryption explicitly disabled",
+        cwe="CWE-311",
+        severity=Severity.MEDIUM,
+        confidence=0.92,
+        pattern=re.compile(_YAML_KV + r"(?:Storage)?Encrypted\s*:\s*false\b", re.IGNORECASE),
+        resource="AWS::Storage",
+        summary="Storage resource explicitly disables encryption at rest.",
+        remediation="Set StorageEncrypted: true / Encrypted: true with a KMS key.",
+    ),
+    _YamlLineRule(
+        rule_id="iac.cfn.wildcard-iam",
+        title="CloudFormation IAM policy grants wildcard Action '*'",
+        cwe="CWE-269",
+        severity=Severity.HIGH,
+        confidence=0.90,
+        pattern=re.compile(_YAML_KV + r"Action\s*:\s*['\"]?\*['\"]?(?:\s|[},]|$)"),
+        resource="AWS::IAM::Policy",
+        summary="Wildcard IAM Action '*' violates least privilege.",
+        remediation="Replace '*' with the specific IAM actions required by the workload.",
+    ),
+)
+
+
+def _split_yaml_docs(text: str) -> list[list[tuple[int, str]]]:
+    """Split multi-document YAML on `---` while preserving 1-based line numbers."""
+    docs: list[list[tuple[int, str]]] = [[]]
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if line.strip() == "---":
+            if docs[-1]:
+                docs.append([])
+            continue
+        docs[-1].append((lineno, line))
+    return [doc for doc in docs if doc]
+
+
+def _resolve_k8s_kind(doc: list[tuple[int, str]]) -> str | None:
+    """Prefer top-level (indent 0) `kind:` over nested `roleRef.kind` / `subjects[].kind`."""
+    for _, raw_line in doc:
+        m_top = _TOP_KIND_RE.match(raw_line)
+        if m_top:
+            return m_top.group(1)
+    for _, raw_line in doc:
+        m_any = _ANY_KIND_RE.search(raw_line)
+        if m_any:
+            return m_any.group(1)
+    return None
+
 
 
 def _is_dockerfile(path: Path) -> bool:
@@ -499,392 +671,239 @@ class IaCEngine(SecurityEngine):
 
         return findings
 
-    def _scan_yaml(self, path: Path, rel_path: str, errors: list[str]) -> list[Finding]:
+    def _apply_yaml_line_rules(
+        self,
+        rules: tuple[_YamlLineRule, ...],
+        stripped: str,
+        doc_kind: str | None,
+        rel_path: str,
+        lineno: int,
+    ) -> list[Finding]:
+        matched: list[Finding] = []
+        for rule in rules:
+            if rule.allowed_kinds is not None and doc_kind not in rule.allowed_kinds:
+                continue
+            if rule.pattern.search(stripped):
+                matched.append(
+                    self._make_finding(
+                        rule_id=rule.rule_id,
+                        title=rule.title,
+                        cwe=rule.cwe,
+                        severity=rule.severity,
+                        confidence=rule.confidence,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=rule.resource or doc_kind or "k8s.workload",
+                        summary=rule.summary,
+                        snippet=stripped,
+                        remediation=rule.remediation,
+                    )
+                )
+        return matched
+
+    def _make_hostpath_finding(
+        self,
+        rel_path: str,
+        lineno: int,
+        doc_kind: str | None,
+        snippet: str,
+        *,
+        docker_sock: bool,
+    ) -> Finding:
+        if docker_sock:
+            return self._make_finding(
+                rule_id="iac.k8s.hostpath-docker-sock",
+                title="Kubernetes workload mounts container runtime socket via hostPath",
+                cwe="CWE-250",
+                severity=Severity.CRITICAL,
+                confidence=0.98,
+                rel_path=rel_path,
+                lineno=lineno,
+                resource=doc_kind or "k8s.workload",
+                summary="Mounting docker.sock/containerd.sock via hostPath grants root-equivalent control over the node.",
+                snippet=snippet,
+                remediation="Remove the hostPath container runtime socket mount.",
+            )
+        return self._make_finding(
+            rule_id="iac.k8s.hostpath-volume",
+            title="Kubernetes workload mounts hostPath volume",
+            cwe="CWE-250",
+            severity=Severity.HIGH,
+            confidence=0.92,
+            rel_path=rel_path,
+            lineno=lineno,
+            resource=doc_kind or "k8s.workload",
+            summary="Mounting a hostPath volume exposes the underlying node filesystem to the container.",
+            snippet=snippet,
+            remediation="Use emptyDir, ConfigMap, Secret, or a PersistentVolumeClaim instead of hostPath.",
+        )
+
+    def _check_k8s_image_tag(
+        self,
+        stripped: str,
+        doc_kind: str | None,
+        rel_path: str,
+        lineno: int,
+    ) -> list[Finding]:
+        m_img = _IMAGE_KEY_RE.search(stripped)
+        if not m_img:
+            return []
+        img = m_img.group(1)
+        # Ignore variable/Helm template placeholders and digest-pinned images
+        if (
+            img.startswith(("$", "{", "<"))
+            or "@sha256:" in img
+            or not (img.endswith(":latest") or ":" not in img.rsplit("/", 1)[-1])
+        ):
+            return []
+        return [
+            self._make_finding(
+                rule_id="iac.k8s.latest-image-tag",
+                title="Kubernetes container image uses unpinned or :latest tag",
+                cwe="CWE-829",
+                severity=Severity.MEDIUM,
+                confidence=0.88,
+                rel_path=rel_path,
+                lineno=lineno,
+                resource=doc_kind or "k8s.workload",
+                summary=f"Container image '{img}' is not pinned to an immutable version tag or @sha256 digest.",
+                snippet=stripped,
+                remediation="Pin the container image to an explicit release tag and/or @sha256 digest.",
+            )
+        ]
+
+    def _check_k8s_cis_controls(
+        self,
+        doc: list[tuple[int, str]],
+        doc_text: str,
+        doc_kind: str | None,
+        rel_path: str,
+    ) -> list[Finding]:
         findings: list[Finding] = []
+        for lineno, line in doc:
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            if _DANGEROUS_CAPS_ITEM_RE.search(line) or (
+                _CAPS_ADD_FLOW_RE.search(stripped) and _DANGEROUS_CAPS_INLINE_RE.search(stripped)
+            ):
+                findings.append(
+                    self._make_finding(
+                        rule_id="iac.k8s.dangerous-capabilities",
+                        title="Kubernetes container adds dangerous Linux capability",
+                        cwe="CWE-250",
+                        severity=Severity.HIGH,
+                        confidence=0.92,
+                        rel_path=rel_path,
+                        lineno=lineno,
+                        resource=doc_kind or "k8s.workload",
+                        summary="Adding privileged Linux capabilities (ALL/SYS_ADMIN/NET_ADMIN/SYS_PTRACE/etc.) weakens container isolation.",
+                        snippet=stripped,
+                        remediation="Drop ALL capabilities and add back only the minimal required set.",
+                    )
+                )
+        if doc_kind in _K8S_WORKLOAD_KINDS and "seccompProfile" not in doc_text:
+            findings.append(
+                self._make_finding(
+                    rule_id="iac.k8s.missing-seccomp-profile",
+                    title="Kubernetes workload missing seccompProfile",
+                    cwe="CWE-250",
+                    severity=Severity.LOW,
+                    confidence=0.84,
+                    rel_path=rel_path,
+                    lineno=doc[0][0],
+                    resource=doc_kind,
+                    summary="Workload does not declare securityContext.seccompProfile (CIS Kubernetes Benchmark 5.7.2).",
+                    snippet=doc[0][1].strip(),
+                    remediation="Set securityContext.seccompProfile.type: RuntimeDefault.",
+                )
+            )
+        return findings
+
+    def _scan_yaml_doc(
+        self,
+        doc: list[tuple[int, str]],
+        rel_path: str,
+        is_k8s: bool,
+        is_cfn: bool,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        doc_text = "\n".join(line for _, line in doc)
+        doc_is_k8s = is_k8s and ("apiVersion:" in doc_text or "kind:" in doc_text)
+        doc_is_cfn = is_cfn and ("AWSTemplateFormatVersion" in doc_text or "AWS::" in doc_text or not doc_is_k8s)
+        doc_kind = _resolve_k8s_kind(doc)
+
+        hostpath_state: tuple[int, int, str] | None = None
+        hostpath_docker_emitted = False
+
+        def _flush_hostpath() -> None:
+            nonlocal hostpath_state, hostpath_docker_emitted
+            if hostpath_state is not None and not hostpath_docker_emitted:
+                _, hp_line, hp_snippet = hostpath_state
+                findings.append(
+                    self._make_hostpath_finding(rel_path, hp_line, doc_kind, hp_snippet, docker_sock=False)
+                )
+            hostpath_state = None
+            hostpath_docker_emitted = False
+
+        for lineno, line in doc:
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+
+            if hostpath_state is not None and indent <= hostpath_state[0]:
+                _flush_hostpath()
+
+            if doc_is_k8s:
+                findings.extend(
+                    self._apply_yaml_line_rules(_K8S_LINE_RULES, stripped, doc_kind, rel_path, lineno)
+                )
+                if _HOSTPATH_KEY_RE.search(stripped):
+                    if _RUNTIME_SOCK_RE.search(stripped):
+                        findings.append(
+                            self._make_hostpath_finding(rel_path, lineno, doc_kind, stripped, docker_sock=True)
+                        )
+                    elif "{" in stripped and "}" in stripped:
+                        findings.append(
+                            self._make_hostpath_finding(rel_path, lineno, doc_kind, stripped, docker_sock=False)
+                        )
+                    else:
+                        hostpath_state = (indent, lineno, stripped)
+                        hostpath_docker_emitted = False
+                elif hostpath_state is not None and _RUNTIME_SOCK_RE.search(stripped):
+                    hostpath_docker_emitted = True
+                    findings.append(
+                        self._make_hostpath_finding(rel_path, lineno, doc_kind, stripped, docker_sock=True)
+                    )
+                findings.extend(self._check_k8s_image_tag(stripped, doc_kind, rel_path, lineno))
+
+            if doc_is_cfn:
+                findings.extend(
+                    self._apply_yaml_line_rules(_CFN_LINE_RULES, stripped, doc_kind, rel_path, lineno)
+                )
+
+        if hostpath_state is not None:
+            _flush_hostpath()
+
+        if doc_is_k8s:
+            findings.extend(self._check_k8s_cis_controls(doc, doc_text, doc_kind, rel_path))
+
+        return findings
+
+    def _scan_yaml(self, path: Path, rel_path: str, errors: list[str]) -> list[Finding]:
         try:
             text = path.read_text(encoding="utf-8", errors="ignore")
         except OSError as exc:
             errors.append(f"IO error reading {rel_path}: {exc}")
-            return findings
+            return []
 
         is_k8s = "apiVersion:" in text and "kind:" in text
         is_cfn = "AWSTemplateFormatVersion" in text or "AWS::" in text
         if not (is_k8s or is_cfn):
-            return findings
+            return []
 
-        # Split multi-document YAML on `---` while keeping original 1-based line numbers.
-        docs: list[list[tuple[int, str]]] = [[]]
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            if line.strip() == "---":
-                if docs[-1]:
-                    docs.append([])
-                continue
-            docs[-1].append((lineno, line))
-
-        # Helper prefix allowing block-style (`key:`), list item (`- key:`), or flow-style (`{key:`, `, key:`).
-        _KV = r"(?:^|[\s{,\-])"
-
-        for doc in docs:
-            if not doc:
-                continue
-            doc_text = "\n".join(line for _, line in doc)
-            doc_is_k8s = is_k8s and ("apiVersion:" in doc_text or "kind:" in doc_text)
-            doc_is_cfn = is_cfn and ("AWSTemplateFormatVersion" in doc_text or "AWS::" in doc_text or not doc_is_k8s)
-
-            # Resolve document-level Kubernetes kind up-front so key order never hides RBAC/workload rules.
-            # Prefer a top-level (indent 0) `kind:` over nested `roleRef.kind` / `subjects[].kind`.
-            doc_kind: str | None = None
-            for _, raw_line in doc:
-                m_top_kind = re.match(r"^kind\s*:\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?", raw_line)
-                if m_top_kind:
-                    doc_kind = m_top_kind.group(1)
-                    break
-            if doc_kind is None:
-                for _, raw_line in doc:
-                    m_any_kind = re.search(_KV + r"kind\s*:\s*[\"']?([A-Za-z0-9_.\-]+)[\"']?", raw_line)
-                    if m_any_kind:
-                        doc_kind = m_any_kind.group(1)
-                        break
-
-            in_hostpath_indent: int | None = None
-            hostpath_line: int | None = None
-            hostpath_snippet: str = ""
-            hostpath_docker_emitted = False
-
-            def _flush_hostpath() -> None:
-                nonlocal in_hostpath_indent, hostpath_line, hostpath_snippet, hostpath_docker_emitted
-                if hostpath_line is not None and not hostpath_docker_emitted:
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.hostpath-volume",
-                            title="Kubernetes workload mounts hostPath volume",
-                            cwe="CWE-250",
-                            severity=Severity.HIGH,
-                            confidence=0.92,
-                            rel_path=rel_path,
-                            lineno=hostpath_line,
-                            resource=doc_kind or "k8s.workload",
-                            summary="Mounting a hostPath volume exposes the underlying node filesystem to the container.",
-                            snippet=hostpath_snippet,
-                            remediation="Use emptyDir, ConfigMap, Secret, or a PersistentVolumeClaim instead of hostPath.",
-                        )
-                    )
-                in_hostpath_indent = None
-                hostpath_line = None
-                hostpath_snippet = ""
-                hostpath_docker_emitted = False
-
-            for lineno, line in doc:
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#"):
-                    continue
-                indent = len(line) - len(line.lstrip(" "))
-
-                if in_hostpath_indent is not None and indent <= in_hostpath_indent:
-                    _flush_hostpath()
-
-                if doc_is_k8s and re.search(_KV + r"privileged\s*:\s*true\b", stripped, re.IGNORECASE):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.privileged-container",
-                            title="Kubernetes container runs in privileged mode",
-                            cwe="CWE-250",
-                            severity=Severity.CRITICAL,
-                            confidence=0.96,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource=doc_kind or "k8s.workload",
-                            summary="securityContext.privileged: true grants full host capabilities.",
-                            snippet=stripped,
-                            remediation="Set privileged: false and drop unnecessary Linux capabilities.",
-                        )
-                    )
-
-                if doc_is_k8s and re.search(_KV + r"(?:runAsUser\s*:\s*0\b|runAsNonRoot\s*:\s*false\b)", stripped, re.IGNORECASE):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.run-as-root",
-                            title="Kubernetes container configured to run as root",
-                            cwe="CWE-250",
-                            severity=Severity.HIGH,
-                            confidence=0.92,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource=doc_kind or "k8s.workload",
-                            summary="Container securityContext permits running as UID 0 (root).",
-                            snippet=stripped,
-                            remediation="Set runAsNonRoot: true and specify a non-zero runAsUser.",
-                        )
-                    )
-
-                if doc_is_k8s and re.search(_KV + r"(?:hostNetwork|hostPID|hostIPC)\s*:\s*true\b", stripped, re.IGNORECASE):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.host-namespace",
-                            title="Kubernetes workload shares host namespace",
-                            cwe="CWE-250",
-                            severity=Severity.HIGH,
-                            confidence=0.94,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource=doc_kind or "k8s.workload",
-                            summary="Sharing hostNetwork/hostPID/hostIPC breaks container isolation.",
-                            snippet=stripped,
-                            remediation="Remove hostNetwork/hostPID/hostIPC or set them to false.",
-                        )
-                    )
-
-                if doc_is_k8s and re.search(_KV + r"allowPrivilegeEscalation\s*:\s*true\b", stripped, re.IGNORECASE):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.privilege-escalation",
-                            title="Kubernetes container allows privilege escalation",
-                            cwe="CWE-269",
-                            severity=Severity.HIGH,
-                            confidence=0.94,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource=doc_kind or "k8s.workload",
-                            summary="allowPrivilegeEscalation: true permits setuid/capability escalation.",
-                            snippet=stripped,
-                            remediation="Set securityContext.allowPrivilegeEscalation: false.",
-                        )
-                    )
-
-                if doc_is_k8s and re.search(_KV + r"readOnlyRootFilesystem\s*:\s*false\b", stripped, re.IGNORECASE):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.writable-rootfs",
-                            title="Kubernetes container uses writable root filesystem",
-                            cwe="CWE-732",
-                            severity=Severity.MEDIUM,
-                            confidence=0.90,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource=doc_kind or "k8s.workload",
-                            summary="readOnlyRootFilesystem: false allows runtime binary/config tampering.",
-                            snippet=stripped,
-                            remediation="Set securityContext.readOnlyRootFilesystem: true and mount emptyDir for temp paths.",
-                        )
-                    )
-
-                if doc_is_k8s and re.search(_KV + r"hostPath\s*:", stripped):
-                    if re.search(r"(?:docker\.sock|containerd\.sock|crio\.sock)", stripped):
-                        findings.append(
-                            self._make_finding(
-                                rule_id="iac.k8s.hostpath-docker-sock",
-                                title="Kubernetes workload mounts container runtime socket via hostPath",
-                                cwe="CWE-250",
-                                severity=Severity.CRITICAL,
-                                confidence=0.98,
-                                rel_path=rel_path,
-                                lineno=lineno,
-                                resource=doc_kind or "k8s.workload",
-                                summary="Mounting docker.sock/containerd.sock via hostPath grants root-equivalent control over the node.",
-                                snippet=stripped,
-                                remediation="Remove the hostPath container runtime socket mount.",
-                            )
-                        )
-                    elif "{" in stripped and "}" in stripped:
-                        findings.append(
-                            self._make_finding(
-                                rule_id="iac.k8s.hostpath-volume",
-                                title="Kubernetes workload mounts hostPath volume",
-                                cwe="CWE-250",
-                                severity=Severity.HIGH,
-                                confidence=0.92,
-                                rel_path=rel_path,
-                                lineno=lineno,
-                                resource=doc_kind or "k8s.workload",
-                                summary="Mounting a hostPath volume exposes the underlying node filesystem to the container.",
-                                snippet=stripped,
-                                remediation="Use emptyDir, ConfigMap, Secret, or a PersistentVolumeClaim instead of hostPath.",
-                            )
-                        )
-                    else:
-                        in_hostpath_indent = indent
-                        hostpath_line = lineno
-                        hostpath_snippet = stripped
-                        hostpath_docker_emitted = False
-
-                elif doc_is_k8s and in_hostpath_indent is not None and re.search(
-                    r"(?:docker\.sock|containerd\.sock|crio\.sock)", stripped
-                ):
-                    hostpath_docker_emitted = True
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.hostpath-docker-sock",
-                            title="Kubernetes workload mounts container runtime socket via hostPath",
-                            cwe="CWE-250",
-                            severity=Severity.CRITICAL,
-                            confidence=0.98,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource=doc_kind or "k8s.workload",
-                            summary="Mounting docker.sock/containerd.sock via hostPath grants root-equivalent control over the node.",
-                            snippet=stripped,
-                            remediation="Remove the hostPath container runtime socket mount.",
-                        )
-                    )
-
-                if doc_is_k8s:
-                    m_img = re.search(_KV + r"image\s*:\s*[\"']?([^\s,\"'}\]]+)[\"']?", stripped)
-                    if m_img:
-                        img = m_img.group(1)
-                        # Ignore variable/Helm template placeholders and digest-pinned images
-                        if (
-                            not img.startswith(("$", "{", "<"))
-                            and "@sha256:" not in img
-                            and (img.endswith(":latest") or ":" not in img.rsplit("/", 1)[-1])
-                        ):
-                            findings.append(
-                                self._make_finding(
-                                    rule_id="iac.k8s.latest-image-tag",
-                                    title="Kubernetes container image uses unpinned or :latest tag",
-                                    cwe="CWE-829",
-                                    severity=Severity.MEDIUM,
-                                    confidence=0.88,
-                                    rel_path=rel_path,
-                                    lineno=lineno,
-                                    resource=doc_kind or "k8s.workload",
-                                    summary=f"Container image '{img}' is not pinned to an immutable version tag or @sha256 digest.",
-                                    snippet=stripped,
-                                    remediation="Pin the container image to an explicit release tag and/or @sha256 digest.",
-                                )
-                            )
-
-                if (
-                    doc_is_k8s
-                    and doc_kind in ("ClusterRoleBinding", "RoleBinding")
-                    and re.search(_KV + r"name\s*:\s*[\"']?cluster-admin[\"']?(?:\s|[},]|$)", stripped)
-                ):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.cluster-admin-binding",
-                            title="Kubernetes RBAC binds overly privileged cluster-admin role",
-                            cwe="CWE-269",
-                            severity=Severity.CRITICAL,
-                            confidence=0.95,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource=doc_kind,
-                            summary="Binding cluster-admin grants unrestricted cluster-wide administrative access.",
-                            snippet=stripped,
-                            remediation="Create a least-privilege Role/ClusterRole scoped to specific resources and verbs.",
-                        )
-                    )
-
-                if doc_is_cfn and re.search(_KV + r"AccessControl\s*:\s*[\"']?PublicRead(?:Write)?[\"']?\b", stripped):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.cfn.public-s3-acl",
-                            title="CloudFormation S3 bucket configured with public ACL",
-                            cwe="CWE-732",
-                            severity=Severity.HIGH,
-                            confidence=0.95,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource="AWS::S3::Bucket",
-                            summary="S3 bucket AccessControl allows public read/write access.",
-                            snippet=stripped,
-                            remediation="Set AccessControl: Private and configure PublicAccessBlockConfiguration.",
-                        )
-                    )
-
-                if doc_is_cfn and re.search(_KV + r"CidrIp\s*:\s*['\"]?0\.0\.0\.0/0['\"]?(?:\s|[},]|$)", stripped):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.cfn.open-cidr-ingress",
-                            title="CloudFormation SecurityGroup allows 0.0.0.0/0 ingress",
-                            cwe="CWE-284",
-                            severity=Severity.HIGH,
-                            confidence=0.90,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource="AWS::EC2::SecurityGroup",
-                            summary="Security group ingress rule allows traffic from any IPv4 address.",
-                            snippet=stripped,
-                            remediation="Restrict CidrIp to specific trusted CIDRs or security group references.",
-                        )
-                    )
-
-                if doc_is_cfn and re.search(_KV + r"(?:Storage)?Encrypted\s*:\s*false\b", stripped, re.IGNORECASE):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.cfn.unencrypted-storage",
-                            title="CloudFormation storage encryption explicitly disabled",
-                            cwe="CWE-311",
-                            severity=Severity.MEDIUM,
-                            confidence=0.92,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource="AWS::Storage",
-                            summary="Storage resource explicitly disables encryption at rest.",
-                            snippet=stripped,
-                            remediation="Set StorageEncrypted: true / Encrypted: true with a KMS key.",
-                        )
-                    )
-
-                if doc_is_cfn and re.search(_KV + r"Action\s*:\s*['\"]?\*['\"]?(?:\s|[},]|$)", stripped):
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.cfn.wildcard-iam",
-                            title="CloudFormation IAM policy grants wildcard Action '*'",
-                            cwe="CWE-269",
-                            severity=Severity.HIGH,
-                            confidence=0.90,
-                            rel_path=rel_path,
-                            lineno=lineno,
-                            resource="AWS::IAM::Policy",
-                            summary="Wildcard IAM Action '*' violates least privilege.",
-                            snippet=stripped,
-                            remediation="Replace '*' with the specific IAM actions required by the workload.",
-                        )
-                    )
-
-            if in_hostpath_indent is not None:
-                _flush_hostpath()
-
-            # CIS Kubernetes Benchmark controls (dangerous capabilities & missing seccompProfile)
-            if doc_is_k8s:
-                _DANGEROUS_CAPS = r"\b(?:ALL|SYS_ADMIN|NET_ADMIN|SYS_PTRACE|DAC_OVERRIDE|SYS_MODULE)\b"
-                for lineno, line in doc:
-                    stripped = line.strip()
-                    if stripped.startswith("#"):
-                        continue
-                    if re.search(r"^\s*-\s*[\"']?(?:ALL|SYS_ADMIN|NET_ADMIN|SYS_PTRACE|DAC_OVERRIDE|SYS_MODULE)[\"']?\s*$", line) or (
-                        re.search(r"\badd\s*:\s*\[", stripped) and re.search(_DANGEROUS_CAPS, stripped)
-                    ):
-                        findings.append(
-                            self._make_finding(
-                                rule_id="iac.k8s.dangerous-capabilities",
-                                title="Kubernetes container adds dangerous Linux capability",
-                                cwe="CWE-250",
-                                severity=Severity.HIGH,
-                                confidence=0.92,
-                                rel_path=rel_path,
-                                lineno=lineno,
-                                resource=doc_kind or "k8s.workload",
-                                summary="Adding privileged Linux capabilities (ALL/SYS_ADMIN/NET_ADMIN/SYS_PTRACE/etc.) weakens container isolation.",
-                                snippet=stripped,
-                                remediation="Drop ALL capabilities and add back only the minimal required set.",
-                            )
-                        )
-                if doc_kind in ("Pod", "Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob") and "seccompProfile" not in doc_text:
-                    findings.append(
-                        self._make_finding(
-                            rule_id="iac.k8s.missing-seccomp-profile",
-                            title="Kubernetes workload missing seccompProfile",
-                            cwe="CWE-250",
-                            severity=Severity.LOW,
-                            confidence=0.84,
-                            rel_path=rel_path,
-                            lineno=doc[0][0],
-                            resource=doc_kind,
-                            summary="Workload does not declare securityContext.seccompProfile (CIS Kubernetes Benchmark 5.7.2).",
-                            snippet=doc[0][1].strip(),
-                            remediation="Set securityContext.seccompProfile.type: RuntimeDefault.",
-                        )
-                    )
-
+        findings: list[Finding] = []
+        for doc in _split_yaml_docs(text):
+            findings.extend(self._scan_yaml_doc(doc, rel_path, is_k8s=is_k8s, is_cfn=is_cfn))
         return findings

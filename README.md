@@ -267,7 +267,7 @@ purpleguard/                  Deterministic 7-engine AppSec CLI (`python3 -m pur
   sarif_import.py             External SARIF 2.1.0 importer (Semgrep, Gitleaks, Checkov, Trivy, CodeQL)
   ci_comment.py               Idempotent fingerprint-tracked GitLab MR & GitHub PR comment publisher
   engines/
-    cpp_ast.py                C/C++ AST & memory-safety taint engine (CWE-190/787/416/415/404/134/676)
+    cpp_ast.py                C/C++ heuristic memory-safety & taint analyzer (tokenizer + regex/rule-based; CWE-190/787/416/415/404/134/676)
     sast.py  taint.py         Python AST + bounded inter-procedural taint + custom rule executor
     sast_multilang.py         JS/TS, Go, Java, and fallback C/C++ deterministic analyzers
     secrets.py                Provider + entropy + custom rules + git history scanner + strict redaction

@@ -190,7 +190,9 @@ def _cmd_review(args: argparse.Namespace) -> int:
         parts = []
         for path in args.standards:
             try:
-                parts.append(f"--- {path} ---\n" + _read_text_arg(path))
+                content = _read_text_arg(path)
+                if content is not None:
+                    parts.append(f"--- {path} ---\n" + content)
             except OSError as exc:
                 print(f"error: cannot read standards file {path}: {exc}", file=sys.stderr)
                 return 1

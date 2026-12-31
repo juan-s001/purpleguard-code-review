@@ -33,6 +33,11 @@ jobs:
           python3 golden/runner.py validate
           python3 golden/tests_negative_controls.py
 
+      - name: Type-check with mypy
+        run: |
+          python3 -m pip install --quiet mypy
+          mypy purpleguard codereview
+
       - name: Run C/C++ synthetic regression benchmark harness
         run: |
           python3 benchmarks/cpp/fetch_corpus.py

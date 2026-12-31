@@ -72,9 +72,9 @@ def plan_comment_actions(
 
     existing_by_fp: dict[str, dict[str, Any]] = {}
     for th in existing_threads:
-        fp = extract_marker_fingerprint(str(th.get("body", "")))
-        if fp:
-            existing_by_fp[fp] = th
+        marker_fp = extract_marker_fingerprint(str(th.get("body", "")))
+        if marker_fp:
+            existing_by_fp[marker_fp] = th
 
     to_create: list[dict[str, Any]] = []
     to_keep: list[dict[str, Any]] = []

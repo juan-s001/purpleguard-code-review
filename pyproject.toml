@@ -92,3 +92,11 @@ packages = [
 "codereview._bundle.schemas" = ["**/*.json", "**/*.md"]
 "codereview._bundle.prompts" = ["**/*.md", "**/*.txt"]
 "codereview._bundle.profiles" = ["**/*.yaml", "**/*.yml", "**/*.md"]
+
+[tool.mypy]
+python_version = "3.12"
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = ["boto3", "botocore.*"]
+ignore_missing_imports = true

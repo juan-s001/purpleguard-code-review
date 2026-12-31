@@ -318,7 +318,9 @@ def analyze_interprocedural_taint(
         changed = False
         for fn in funcs.values():
             env: dict[str, set[int]] = {p: {idx} for idx, p in enumerate(fn.params)}
-            seen_flows = {(sf.param_index, sf.sink_kind, sf.call_chain) for sf in fn.sink_flows}
+            seen_flows: set[tuple[int, str, tuple[str, ...]]] = {
+                (sf.param_index, sf.sink_kind, sf.call_chain) for sf in fn.sink_flows
+            }
 
             for stmt in ast.walk(fn.node):
                 nodes_visited += 1
@@ -346,7 +348,7 @@ def analyze_interprocedural_taint(
                             target_arg, env, funcs, fn.imports, sanitizers
                         )
                         for p_idx in tainted_params:
-                            key = (p_idx, sink_kind, (fn.name, sink_name))
+                            key: tuple[int, str, tuple[str, ...]] = (p_idx, sink_kind, (fn.name, sink_name))
                             if key not in seen_flows:
                                 seen_flows.add(key)
                                 fn.sink_flows.append(
@@ -402,7 +404,7 @@ def analyze_interprocedural_taint(
     source_sentinel = -1
 
     for fn in funcs.values():
-        env: dict[str, set[int]] = {}
+        env = {}
         for stmt in ast.walk(fn.node):
             if isinstance(stmt, ast.Assign):
                 rhs = _expr_taint_labels(

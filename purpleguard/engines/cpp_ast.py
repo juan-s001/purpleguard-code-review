@@ -1,15 +1,17 @@
-"""Phase 1: C/C++ AST & Bounded Memory-Safety / Taint Engine.
+"""C/C++ Heuristic Memory-Safety & Taint Analyzer (tokenizer + regex/rule-based).
 
-Supports:
-- Optional Tree-sitter (`pip install '.[cpp]'`) frontend detection with a
-  zero-dependency recursive-descent C/C++ tokenizer + structured function/block/CFG
-  parser so headerless embedded C/C++ snippets (Juliet, CVEs) analyze cleanly out of the box.
-- Five high-precision analyzers with multi-step SARIF `codeFlows` traces:
+Note: This module is intentionally zero-dependency and uses a custom C/C++
+tokenizer, brace-structured statement parser, and regex/heuristic rules rather
+than a full compiler AST or active Tree-sitter frontend. (Because it operates
+without preprocessor expansion, headers, or full type/alias resolution, some
+false positives and false negatives are inherent design limits.)
+
+Analyzers with multi-step SARIF `codeFlows` traces:
   1. Tainted Length / Integer Overflow -> Allocation/Copy (CWE-190 + CWE-122 / CWE-787)
   2. Bounded Buffer Write & Loop Off-by-One Check (CWE-787 / CWE-121)
   3. Lifetime / Use-After-Free & Double-Free (CWE-416 / CWE-415)
   4. Resource & Handle Leak on Early-Return Paths (CWE-404 / CWE-401 / CWE-775)
-  5. AST-Accurate Format String, Unsafe API & Unchecked scanf (CWE-134 / CWE-242 / CWE-676)
+  5. Format String, Unsafe API & Unchecked scanf (CWE-134 / CWE-242 / CWE-676)
 """
 
 from __future__ import annotations
@@ -1526,162 +1528,213 @@ class _CppAnalyzer:
         walk(fn.body, state)
 
     # --- Analyzer 4: Resource & Handle Leak on Early-Return Paths (CWE-404 / CWE-401 / CWE-775) ---
-    def _analyze_resource_leaks(self, fn: CppFunction) -> None:
-        # acquired[var] = (acquire_line, cwe, cleanup_funcs)
-        acquired: dict[str, tuple[int, str, set[str]]] = {}
-        released: set[str] = set()
+    def _collect_escaped_handles(self, fn: CppFunction) -> set[str]:
         escaped: set[str] = set()
-
-        # Pre-scan for escaping handles (returned directly or stored to out-param `*out = var`)
         for st in _flatten_all(fn.body):
             if isinstance(st, ReturnStmt):
                 escaped.update(_idents_in(st.tokens))
-            elif isinstance(st, SimpleStmt) and st.tokens:
-                if st.tokens[0].value == "*" and "=" in [t.value for t in st.tokens]:
-                    eq_idx = next(i for i, t in enumerate(st.tokens) if t.value == "=")
+            elif isinstance(st, SimpleStmt) and st.tokens and st.tokens[0].value == "*":
+                eq_idx = next((i for i, t in enumerate(st.tokens) if t.value == "="), None)
+                if eq_idx is not None:
                     escaped.update(_idents_in(st.tokens[eq_idx + 1 :]))
+        return escaped
 
-        # Map `label:` -> set of variables released after that label before return
+    def _collect_label_releases(self, fn: CppFunction) -> dict[str, set[str]]:
         label_released: dict[str, set[str]] = {}
         for idx_s, st in enumerate(fn.body):
-            if isinstance(st, SimpleStmt) and len(st.tokens) >= 2 and st.tokens[0].kind == "IDENT" and st.tokens[1].value == ":":
-                lbl_name = st.tokens[0].value
-                rel_after: set[str] = set()
-                for tail_st in fn.body[idx_s:]:
-                    if isinstance(tail_st, SimpleStmt):
-                        for fname, args, _ in _extract_calls(tail_st.tokens):
-                            if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
-                                rel_after.add(args[0][0].value)
-                        rel_after.update(_freed_vars_in_stmt(tail_st, self.free_helpers))
-                    elif isinstance(tail_st, ReturnStmt):
-                        break
-                label_released[lbl_name] = rel_after
-
-        def _check_branch_for_early_return_leak(branch: list[Any], cond_ids: set[str]) -> None:
-            branch_released = set(released)
-            for st in branch:
-                if isinstance(st, SimpleStmt):
-                    for fname, args, _ in _extract_calls(st.tokens):
+            if not (isinstance(st, SimpleStmt) and len(st.tokens) >= 2 and st.tokens[0].kind == "IDENT" and st.tokens[1].value == ":"):
+                continue
+            rel_after: set[str] = set()
+            for tail_st in fn.body[idx_s:]:
+                if isinstance(tail_st, SimpleStmt):
+                    for _, args, _ in _extract_calls(tail_st.tokens):
                         if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
-                            var = args[0][0].value
-                            if var in acquired and fname in acquired[var][2]:
-                                branch_released.add(var)
-                    for fvar in _freed_vars_in_stmt(st, self.free_helpers):
-                        branch_released.add(fvar)
-                    # Check `goto <label>;` bypassing cleanup
-                    if len(st.tokens) >= 2 and st.tokens[0].value == "goto" and st.tokens[1].kind == "IDENT":
-                        target_lbl = st.tokens[1].value
-                        lbl_clean = label_released.get(target_lbl, set())
-                        for var, (acq_line, cwe, cleanup_set) in acquired.items():
-                            if var in cond_ids or var in branch_released or var in lbl_clean or var in escaped:
-                                continue
-                            cleanup_name = "/".join(sorted(cleanup_set))
-                            self._emit(
-                                rule_id="sast.cpp.cwe-404.resource-leak",
-                                title=f"Resource/memory leak of '{var}' via goto '{target_lbl}'",
-                                cwes=["CWE-404", cwe],
-                                severity=Severity.HIGH,
-                                confidence=0.90,
-                                lineno=st.line,
-                                symbol=fn.name,
-                                summary=f"Handle/allocation '{var}' acquired at line {acq_line} is not released via {cleanup_name}() along goto '{target_lbl}' at line {st.line}.",
-                                remediation=f"Release '{var}' with {cleanup_name}({var}) at label '{target_lbl}' or before jumping.",
-                                trace=[
-                                    (acq_line, f"Resource '{var}' acquired"),
-                                    (st.line, f"goto '{target_lbl}' bypasses {cleanup_name}({var})"),
-                                ],
-                            )
-                elif isinstance(st, ReturnStmt):
-                    ret_ids = _idents_in(st.tokens)
+                            rel_after.add(args[0][0].value)
+                    rel_after.update(_freed_vars_in_stmt(tail_st, self.free_helpers))
+                elif isinstance(tail_st, ReturnStmt):
+                    break
+            label_released[st.tokens[0].value] = rel_after
+        return label_released
+
+    def _record_stmt_releases(
+        self,
+        st: SimpleStmt,
+        acquired: dict[str, tuple[int, str, set[str]]],
+        released: set[str],
+    ) -> None:
+        for fname, args, _ in _extract_calls(st.tokens):
+            if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
+                var = args[0][0].value
+                if var in acquired and fname in acquired[var][2]:
+                    released.add(var)
+        released.update(_freed_vars_in_stmt(st, self.free_helpers))
+
+    def _record_stmt_acquisitions(
+        self,
+        st: SimpleStmt,
+        acquired: dict[str, tuple[int, str, set[str]]],
+        released: set[str],
+    ) -> None:
+        lhs, rhs = _assigned_lhs(st)
+        if not (lhs and rhs):
+            return
+        rhs_calls = {c[0] for c in _extract_calls(rhs)}
+        for acq_fn, (cwe, cleanups) in _RESOURCE_ACQUIRE_FUNCS.items():
+            if acq_fn in rhs_calls:
+                acquired[lhs] = (st.line, cwe, cleanups)
+                released.discard(lhs)
+                break
+        if any(t.value == "new" for t in rhs):
+            acquired[lhs] = (st.line, "CWE-401", {"delete"})
+            released.discard(lhs)
+
+    def _emit_resource_leak(
+        self,
+        fn: CppFunction,
+        var: str,
+        acq_line: int,
+        cwe: str,
+        cleanup_set: set[str],
+        *,
+        title: str,
+        lineno: int,
+        confidence: float,
+        summary: str,
+        remediation: str,
+        exit_trace: tuple[int, str],
+    ) -> None:
+        self._emit(
+            rule_id="sast.cpp.cwe-404.resource-leak",
+            title=title,
+            cwes=["CWE-404", cwe],
+            severity=Severity.HIGH,
+            confidence=confidence,
+            lineno=lineno,
+            symbol=fn.name,
+            summary=summary,
+            remediation=remediation,
+            trace=[
+                (acq_line, f"Resource '{var}' acquired"),
+                exit_trace,
+            ],
+        )
+
+    def _check_branch_for_early_return_leak(
+        self,
+        fn: CppFunction,
+        branch: list[Any],
+        cond_ids: set[str],
+        acquired: dict[str, tuple[int, str, set[str]]],
+        released: set[str],
+        escaped: set[str],
+        label_released: dict[str, set[str]],
+    ) -> None:
+        branch_released = set(released)
+        for st in branch:
+            if isinstance(st, SimpleStmt):
+                self._record_stmt_releases(st, acquired, branch_released)
+                if len(st.tokens) >= 2 and st.tokens[0].value == "goto" and st.tokens[1].kind == "IDENT":
+                    target_lbl = st.tokens[1].value
+                    skip = cond_ids | branch_released | label_released.get(target_lbl, set()) | escaped
                     for var, (acq_line, cwe, cleanup_set) in acquired.items():
-                        # Skip if this branch is the null-check for `var` itself (`if (!fp) return -1;`)
-                        if var in cond_ids:
-                            continue
-                        if var in branch_released or var in ret_ids or var in escaped:
+                        if var in skip:
                             continue
                         cleanup_name = "/".join(sorted(cleanup_set))
-                        self._emit(
-                            rule_id="sast.cpp.cwe-404.resource-leak",
-                            title=f"Resource/memory leak of '{var}' on early return path",
-                            cwes=["CWE-404", cwe],
-                            severity=Severity.HIGH,
-                            confidence=0.90,
+                        self._emit_resource_leak(
+                            fn,
+                            var,
+                            acq_line,
+                            cwe,
+                            cleanup_set,
+                            title=f"Resource/memory leak of '{var}' via goto '{target_lbl}'",
                             lineno=st.line,
-                            symbol=fn.name,
-                            summary=f"Handle/allocation '{var}' acquired at line {acq_line} is not released via {cleanup_name}() before early return at line {st.line}.",
-                            remediation=f"Call {cleanup_name}({var}) before returning on error paths (or use a goto cleanup label / C++ RAII).",
-                            trace=[
-                                (acq_line, f"Resource '{var}' acquired"),
-                                (st.line, f"Early return skips {cleanup_name}({var})"),
-                            ],
+                            confidence=0.90,
+                            summary=f"Handle/allocation '{var}' acquired at line {acq_line} is not released via {cleanup_name}() along goto '{target_lbl}' at line {st.line}.",
+                            remediation=f"Release '{var}' with {cleanup_name}({var}) at label '{target_lbl}' or before jumping.",
+                            exit_trace=(st.line, f"goto '{target_lbl}' bypasses {cleanup_name}({var})"),
                         )
+            elif isinstance(st, ReturnStmt):
+                skip = cond_ids | branch_released | _idents_in(st.tokens) | escaped
+                for var, (acq_line, cwe, cleanup_set) in acquired.items():
+                    if var in skip:
+                        continue
+                    cleanup_name = "/".join(sorted(cleanup_set))
+                    self._emit_resource_leak(
+                        fn,
+                        var,
+                        acq_line,
+                        cwe,
+                        cleanup_set,
+                        title=f"Resource/memory leak of '{var}' on early return path",
+                        lineno=st.line,
+                        confidence=0.90,
+                        summary=f"Handle/allocation '{var}' acquired at line {acq_line} is not released via {cleanup_name}() before early return at line {st.line}.",
+                        remediation=f"Call {cleanup_name}({var}) before returning on error paths (or use a goto cleanup label / C++ RAII).",
+                        exit_trace=(st.line, f"Early return skips {cleanup_name}({var})"),
+                    )
 
-        def _walk_acquire_release(stmts: list[Any], in_top_level: bool) -> None:
-            for st in stmts:
-                if isinstance(st, BlockStmt):
-                    _walk_acquire_release(st.stmts, in_top_level)
-                elif isinstance(st, SimpleStmt):
-                    if _RAII_PAT.search(st.text):
-                        continue
-                    lhs, rhs = _assigned_lhs(st)
-                    if lhs and rhs:
-                        rhs_calls = {c[0] for c in _extract_calls(rhs)}
-                        for acq_fn, (cwe, cleanups) in _RESOURCE_ACQUIRE_FUNCS.items():
-                            if acq_fn in rhs_calls:
-                                acquired[lhs] = (st.line, cwe, cleanups)
-                                released.discard(lhs)
-                                break
-                        if any(t.value == "new" for t in rhs):
-                            acquired[lhs] = (st.line, "CWE-401", {"delete"})
-                            released.discard(lhs)
-                    for fname, args, _ in _extract_calls(st.tokens):
-                        if args and len(args[0]) == 1 and args[0][0].kind == "IDENT":
-                            var = args[0][0].value
-                            if var in acquired and fname in acquired[var][2]:
-                                released.add(var)
-                    for fvar in _freed_vars_in_stmt(st, self.free_helpers):
-                        released.add(fvar)
-                elif isinstance(st, IfStmt):
-                    cond_val = _eval_const_cond(st.cond_text)
-                    if cond_val is True:
-                        _walk_acquire_release(st.then_body, in_top_level)
-                        continue
-                    if cond_val is False:
-                        if st.else_body:
-                            _walk_acquire_release(st.else_body, in_top_level)
-                        continue
-                    if in_top_level:
-                        cond_ids = _idents_in(st.cond_tokens)
-                        _check_branch_for_early_return_leak(st.then_body, cond_ids)
-                        if st.else_body:
-                            _check_branch_for_early_return_leak(st.else_body, cond_ids)
-                    _walk_acquire_release(st.then_body, False)
+    def _walk_leak_stmts(
+        self,
+        fn: CppFunction,
+        stmts: list[Any],
+        in_top_level: bool,
+        acquired: dict[str, tuple[int, str, set[str]]],
+        released: set[str],
+        escaped: set[str],
+        label_released: dict[str, set[str]],
+    ) -> None:
+        for st in stmts:
+            if isinstance(st, BlockStmt):
+                self._walk_leak_stmts(fn, st.stmts, in_top_level, acquired, released, escaped, label_released)
+            elif isinstance(st, SimpleStmt):
+                if _RAII_PAT.search(st.text):
+                    continue
+                self._record_stmt_acquisitions(st, acquired, released)
+                self._record_stmt_releases(st, acquired, released)
+            elif isinstance(st, IfStmt):
+                cond_val = _eval_const_cond(st.cond_text)
+                if cond_val is True:
+                    self._walk_leak_stmts(fn, st.then_body, in_top_level, acquired, released, escaped, label_released)
+                    continue
+                if cond_val is False:
                     if st.else_body:
-                        _walk_acquire_release(st.else_body, False)
-                elif isinstance(st, LoopStmt):
-                    _walk_acquire_release(st.body, False)
+                        self._walk_leak_stmts(fn, st.else_body, in_top_level, acquired, released, escaped, label_released)
+                    continue
+                if in_top_level:
+                    cond_ids = _idents_in(st.cond_tokens)
+                    self._check_branch_for_early_return_leak(fn, st.then_body, cond_ids, acquired, released, escaped, label_released)
+                    if st.else_body:
+                        self._check_branch_for_early_return_leak(fn, st.else_body, cond_ids, acquired, released, escaped, label_released)
+                self._walk_leak_stmts(fn, st.then_body, False, acquired, released, escaped, label_released)
+                if st.else_body:
+                    self._walk_leak_stmts(fn, st.else_body, False, acquired, released, escaped, label_released)
+            elif isinstance(st, LoopStmt):
+                self._walk_leak_stmts(fn, st.body, False, acquired, released, escaped, label_released)
 
-        _walk_acquire_release(fn.body, True)
+    def _analyze_resource_leaks(self, fn: CppFunction) -> None:
+        acquired: dict[str, tuple[int, str, set[str]]] = {}
+        released: set[str] = set()
+        escaped = self._collect_escaped_handles(fn)
+        label_released = self._collect_label_releases(fn)
 
-        # Normal function-exit leak check: any acquired resource never released or escaped
+        self._walk_leak_stmts(fn, fn.body, True, acquired, released, escaped, label_released)
+
         for var, (acq_line, cwe, cleanup_set) in acquired.items():
             if var in released or var in escaped:
                 continue
             cleanup_name = "/".join(sorted(cleanup_set))
-            self._emit(
-                rule_id="sast.cpp.cwe-404.resource-leak",
+            self._emit_resource_leak(
+                fn,
+                var,
+                acq_line,
+                cwe,
+                cleanup_set,
                 title=f"Resource/memory leak of '{var}' at function exit",
-                cwes=["CWE-404", cwe],
-                severity=Severity.HIGH,
-                confidence=0.88,
                 lineno=acq_line,
-                symbol=fn.name,
+                confidence=0.88,
                 summary=f"Handle/allocation '{var}' acquired at line {acq_line} is never released via {cleanup_name}() before function '{fn.name}' exits.",
                 remediation=f"Release '{var}' with {cleanup_name}({var}) before returning or exiting '{fn.name}' (or use C++ RAII).",
-                trace=[
-                    (acq_line, f"Resource '{var}' acquired"),
-                    (fn.end_line, f"Function '{fn.name}' exits without {cleanup_name}({var})"),
-                ],
+                exit_trace=(fn.end_line, f"Function '{fn.name}' exits without {cleanup_name}({var})"),
             )
 
     # --- Analyzer 5: AST-Accurate Format String, Unsafe API & Unchecked scanf ---

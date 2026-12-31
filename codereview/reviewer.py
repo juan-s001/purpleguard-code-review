@@ -91,6 +91,7 @@ class Finding:
     fix: str
     ref: str = ""  # e.g. CWE-89, OWASP A03:2021
     dimension: str = ""  # Security | Correctness | Performance | Maintainability | Tests
+    evidence: str = ""
 
     def __post_init__(self) -> None:
         if self.severity not in SEVERITIES:

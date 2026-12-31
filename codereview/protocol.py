@@ -624,8 +624,8 @@ def gather_context(files, config: ReviewConfig | None = None, root: str | None =
         gathered.append(f"6. {CONTEXT_PRIORITY[5]}: {len(config.project_standards)} file(s) read")
     else:
         not_applicable.append(f"6. {CONTEXT_PRIORITY[5]}: no project standards found")
-    context = {"gathered": gathered, "gaps": gaps, "not_applicable": not_applicable,
-               "fetched": fetched}
+    context: dict[str, object] = {"gathered": gathered, "gaps": gaps, "not_applicable": not_applicable,
+                                  "fetched": fetched}
     context["coverage"] = context_coverage(context)
     return context
 
@@ -760,7 +760,7 @@ def run_review(
     Fail closed: unreadable config -> INCONCLUSIVE report, never APPROVE.
     """
     log = RunLog()
-    versions = {"codereview": "1.0.0", "standard": "1.0.0"}
+    versions: dict[str, object] = {"codereview": "1.0.0", "standard": "1.0.0"}
     if model:
         versions["model"] = model
     # Stage 1 — Intake

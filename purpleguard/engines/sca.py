@@ -567,9 +567,9 @@ def discover_imported_packages(target: Path, files: list[Path]) -> dict[tuple[st
 
         elif suffix == ".go":
             for line in text.splitlines():
-                m = go_import_re.match(line)
-                if m:
-                    mod = m.group(1).lower()
+                m_go = go_import_re.match(line)
+                if m_go:
+                    mod = m_go.group(1).lower()
                     imported.setdefault(("go", mod), rel_path)
                     # Also index 3-segment module root (e.g., golang.org/x/net)
                     parts = mod.split("/")
@@ -578,9 +578,9 @@ def discover_imported_packages(target: Path, files: list[Path]) -> dict[tuple[st
 
         elif suffix == ".rs":
             for line in text.splitlines():
-                m = rust_use_re.match(line)
-                if m:
-                    crate = m.group(1).lower()
+                m_rs = rust_use_re.match(line)
+                if m_rs:
+                    crate = m_rs.group(1).lower()
                     imported.setdefault(("crates.io", crate), rel_path)
 
     return imported

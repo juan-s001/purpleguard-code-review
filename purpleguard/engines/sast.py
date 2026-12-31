@@ -345,39 +345,36 @@ class _PythonSASTVisitor(ast.NodeVisitor):
 
         self.generic_visit(node)
 
-    def visit_Call(self, node: ast.Call) -> None:
-        resolved = self._resolve_call_name(node.func)
-        attr_name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+    def _check_sql_injection(self, node: ast.Call, resolved: str, attr_name: str) -> None:
+        if not ((attr_name in ("execute", "executemany") or resolved in self.extra_sql_sinks) and node.args):
+            return
+        query_arg = node.args[0]
+        if _is_dynamic_string_construction(query_arg) and _contains_sql_keyword(query_arg):
+            self._add(
+                rule_id="sast.cwe-089.sql-injection",
+                title="SQL Injection via dynamic query construction",
+                cwe="CWE-89",
+                severity=Severity.HIGH,
+                confidence=0.92,
+                node=node,
+                summary="Dynamic string interpolation/concatenation passed directly to SQL execute().",
+                remediation="Use parameterized queries (bind variables) instead of string formatting.",
+            )
+        elif isinstance(query_arg, ast.Name) and query_arg.id in self._dynamic_sql_vars:
+            self._add(
+                rule_id="sast.cwe-089.sql-injection",
+                title="SQL Injection via dynamic query variable",
+                cwe="CWE-89",
+                severity=Severity.HIGH,
+                confidence=0.90,
+                node=node,
+                summary=f"Dynamically constructed SQL string '{query_arg.id}' passed to execute().",
+                remediation="Use parameterized queries (bind variables) instead of string formatting.",
+            )
 
-        # Rule 1: CWE-89 SQL Injection
-        if (attr_name in ("execute", "executemany") or resolved in self.extra_sql_sinks) and node.args:
-            query_arg = node.args[0]
-            if _is_dynamic_string_construction(query_arg) and _contains_sql_keyword(query_arg):
-                self._add(
-                    rule_id="sast.cwe-089.sql-injection",
-                    title="SQL Injection via dynamic query construction",
-                    cwe="CWE-89",
-                    severity=Severity.HIGH,
-                    confidence=0.92,
-                    node=node,
-                    summary="Dynamic string interpolation/concatenation passed directly to SQL execute().",
-                    remediation="Use parameterized queries (bind variables) instead of string formatting.",
-                )
-            elif isinstance(query_arg, ast.Name) and query_arg.id in self._dynamic_sql_vars:
-                self._add(
-                    rule_id="sast.cwe-089.sql-injection",
-                    title="SQL Injection via dynamic query variable",
-                    cwe="CWE-89",
-                    severity=Severity.HIGH,
-                    confidence=0.90,
-                    node=node,
-                    summary=f"Dynamically constructed SQL string '{query_arg.id}' passed to execute().",
-                    remediation="Use parameterized queries (bind variables) instead of string formatting.",
-                )
-
-        # Rule 2: CWE-78 OS Command Injection
-        if resolved in ("os.system", "os.popen") and node.args and _is_dynamic_expr(node.args[0]):
-            if not self._is_shell_sanitized(node.args[0]):
+    def _check_command_injection(self, node: ast.Call, resolved: str, attr_name: str) -> None:
+        if resolved in ("os.system", "os.popen"):
+            if node.args and _is_dynamic_expr(node.args[0]) and not self._is_shell_sanitized(node.args[0]):
                 self._add(
                     rule_id="sast.cwe-078.command-injection",
                     title="OS Command Injection via shell invocation",
@@ -388,7 +385,8 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     summary=f"Dynamic command passed to {resolved}().",
                     remediation="Use subprocess.run() with a list of arguments and shell=False.",
                 )
-        elif resolved in (
+            return
+        if resolved in (
             "subprocess.run",
             "subprocess.Popen",
             "subprocess.call",
@@ -413,48 +411,51 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Pass an argument list and set shell=False.",
                 )
 
-        # Rule 3: CWE-79 Cross-Site Scripting (XSS)
-        if (
+    def _check_xss(self, node: ast.Call, resolved: str, attr_name: str) -> None:
+        is_xss_sink = (
             resolved.endswith(".mark_safe")
             or resolved in ("mark_safe", "Markup", "markupsafe.Markup", "flask.render_template_string", "render_template_string")
             or attr_name in ("mark_safe", "render_template_string")
-        ):
-            if node.args and _is_dynamic_expr(node.args[0]):
-                if not (isinstance(node.args[0], ast.Name) and node.args[0].id in self._static_const_vars):
-                    self._add(
-                        rule_id="sast.cwe-079.xss",
-                        title="Cross-Site Scripting via unescaped HTML/template sink",
-                        cwe="CWE-79",
-                        severity=Severity.HIGH,
-                        confidence=0.88,
-                        node=node,
-                        summary=f"Dynamic input passed into unescaped HTML/template sink '{resolved or attr_name}'.",
-                        remediation="Use auto-escaping templates and pass user data as template variables.",
-                    )
+        )
+        if not (is_xss_sink and node.args and _is_dynamic_expr(node.args[0])):
+            return
+        if isinstance(node.args[0], ast.Name) and node.args[0].id in self._static_const_vars:
+            return
+        self._add(
+            rule_id="sast.cwe-079.xss",
+            title="Cross-Site Scripting via unescaped HTML/template sink",
+            cwe="CWE-79",
+            severity=Severity.HIGH,
+            confidence=0.88,
+            node=node,
+            summary=f"Dynamic input passed into unescaped HTML/template sink '{resolved or attr_name}'.",
+            remediation="Use auto-escaping templates and pass user data as template variables.",
+        )
 
-        # Rule 4: CWE-22 Path Traversal
-        if resolved == "open" and node.args:
-            path_arg = node.args[0]
-            is_unsafe_join = isinstance(path_arg, ast.Name) and path_arg.id in self._unsafe_path_vars
-            is_unsafe_inline = _is_dynamic_string_construction(path_arg)
-            is_unsafe_call = (
-                isinstance(path_arg, ast.Call)
-                and self._resolve_call_name(path_arg.func) == "os.path.join"
-                and any(_is_dynamic_expr(a) for a in path_arg.args[1:])
+    def _check_path_traversal(self, node: ast.Call, resolved: str, attr_name: str) -> None:
+        if resolved != "open" or not node.args:
+            return
+        path_arg = node.args[0]
+        is_unsafe_join = isinstance(path_arg, ast.Name) and path_arg.id in self._unsafe_path_vars
+        is_unsafe_inline = _is_dynamic_string_construction(path_arg)
+        is_unsafe_call = (
+            isinstance(path_arg, ast.Call)
+            and self._resolve_call_name(path_arg.func) == "os.path.join"
+            and any(_is_dynamic_expr(a) for a in path_arg.args[1:])
+        )
+        if is_unsafe_join or is_unsafe_inline or is_unsafe_call:
+            self._add(
+                rule_id="sast.cwe-022.path-traversal",
+                title="Path Traversal via unsanitized file path",
+                cwe="CWE-22",
+                severity=Severity.HIGH,
+                confidence=0.86,
+                node=node,
+                summary="Dynamic file path passed to open() without basename/root containment check.",
+                remediation="Sanitize filenames with os.path.basename() and verify the resolved path stays inside the base directory.",
             )
-            if is_unsafe_join or is_unsafe_inline or is_unsafe_call:
-                self._add(
-                    rule_id="sast.cwe-022.path-traversal",
-                    title="Path Traversal via unsanitized file path",
-                    cwe="CWE-22",
-                    severity=Severity.HIGH,
-                    confidence=0.86,
-                    node=node,
-                    summary="Dynamic file path passed to open() without basename/root containment check.",
-                    remediation="Sanitize filenames with os.path.basename() and verify the resolved path stays inside the base directory.",
-                )
 
-        # Rule 5: CWE-94 Code Injection
+    def _check_code_injection(self, node: ast.Call, resolved: str, attr_name: str) -> None:
         if resolved in ("eval", "exec") and node.args and _is_dynamic_expr(node.args[0]):
             self._add(
                 rule_id="sast.cwe-094.code-injection",
@@ -467,7 +468,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                 remediation="Avoid eval/exec; use ast.literal_eval() for literals or an explicit parser.",
             )
 
-        # Rule 6: CWE-502 Insecure Deserialization
+    def _check_deserialization(self, node: ast.Call, resolved: str, attr_name: str) -> None:
         if resolved in ("pickle.loads", "pickle.load", "marshal.loads", "marshal.load"):
             self._add(
                 rule_id="sast.cwe-502.insecure-deserialization",
@@ -479,7 +480,8 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                 summary=f"{resolved}() can execute arbitrary code on untrusted input.",
                 remediation="Use safe data formats such as JSON (json.loads) instead of pickle/marshal.",
             )
-        elif resolved == "yaml.load":
+            return
+        if resolved == "yaml.load":
             loader_kw = _kwarg_value(node, "Loader")
             loader_name = self._resolve_call_name(loader_kw) if loader_kw is not None else ""
             if loader_name not in ("yaml.SafeLoader", "yaml.CSafeLoader", "SafeLoader", "CSafeLoader"):
@@ -494,7 +496,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Use yaml.safe_load() or pass Loader=yaml.SafeLoader.",
                 )
 
-        # Rule 7: CWE-327 Weak Cryptography
+    def _check_weak_crypto(self, node: ast.Call, resolved: str, attr_name: str) -> None:
         if resolved in ("hashlib.md5", "hashlib.sha1"):
             used_for_sec = _kwarg_value(node, "usedforsecurity")
             if not _is_const_bool(used_for_sec, False):
@@ -509,7 +511,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Use SHA-256/SHA-3 for integrity, or Argon2/scrypt/PBKDF2 for passwords (or set usedforsecurity=False for non-security checksums).",
                 )
 
-        # Rule 9: CWE-295 Improper Certificate Validation
+    def _check_cert_validation(self, node: ast.Call, resolved: str, attr_name: str) -> None:
         if resolved == "ssl._create_unverified_context":
             self._add(
                 rule_id="sast.cwe-295.improper-cert-validation",
@@ -521,7 +523,8 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                 summary="ssl._create_unverified_context() disables TLS certificate verification.",
                 remediation="Use ssl.create_default_context() with valid CA certificates.",
             )
-        elif resolved.startswith(("requests.", "httpx.")) and attr_name in _HTTP_METHODS:
+            return
+        if resolved.startswith(("requests.", "httpx.")) and attr_name in _HTTP_METHODS:
             verify_kw = _kwarg_value(node, "verify")
             if _is_const_bool(verify_kw, False):
                 self._add(
@@ -535,7 +538,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Remove verify=False or supply a trusted CA bundle path.",
                 )
 
-        # Rule 10: CWE-611 XXE / Unsafe XML Parsing
+    def _check_xxe(self, node: ast.Call, resolved: str, attr_name: str) -> None:
         if resolved in (
             "xml.etree.ElementTree.fromstring",
             "xml.etree.ElementTree.parse",
@@ -554,7 +557,8 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                 summary=f"{resolved}() uses stdlib XML parsing without entity expansion defenses.",
                 remediation="Use defusedxml (e.g., defusedxml.ElementTree) when parsing untrusted XML.",
             )
-        elif resolved == "lxml.etree.XMLParser":
+            return
+        if resolved == "lxml.etree.XMLParser":
             resolve_ent = _kwarg_value(node, "resolve_entities")
             if _is_const_bool(resolve_ent, True):
                 self._add(
@@ -568,46 +572,45 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Set resolve_entities=False and no_network=True on XMLParser.",
                 )
 
-        # Rule 11: CWE-918 SSRF
-        if (
+    def _check_ssrf(self, node: ast.Call, resolved: str, attr_name: str) -> None:
+        is_http_call = (
             (resolved.startswith(("requests.", "httpx.")) and attr_name in _HTTP_METHODS)
             or resolved == "urllib.request.urlopen"
-        ):
-            url_arg = node.args[0] if node.args else _kwarg_value(node, "url")
-            if url_arg is not None and _is_dynamic_expr(url_arg):
-                is_static_var = isinstance(url_arg, ast.Name) and url_arg.id in self._static_const_vars
-                if not is_static_var:
-                    self._add(
-                        rule_id="sast.cwe-918.ssrf",
-                        title="Potential Server-Side Request Forgery (SSRF)",
-                        cwe="CWE-918",
-                        severity=Severity.HIGH,
-                        confidence=0.84,
-                        node=node,
-                        summary=f"Dynamic URL passed to outbound HTTP call {resolved}().",
-                        remediation="Validate target URLs against an explicit allowlist of schemes and hosts, and block private/link-local IP ranges.",
-                    )
+        )
+        if not is_http_call:
+            return
+        url_arg = node.args[0] if node.args else _kwarg_value(node, "url")
+        if url_arg is None or not _is_dynamic_expr(url_arg):
+            return
+        if isinstance(url_arg, ast.Name) and url_arg.id in self._static_const_vars:
+            return
+        self._add(
+            rule_id="sast.cwe-918.ssrf",
+            title="Potential Server-Side Request Forgery (SSRF)",
+            cwe="CWE-918",
+            severity=Severity.HIGH,
+            confidence=0.84,
+            node=node,
+            summary=f"Dynamic URL passed to outbound HTTP call {resolved}().",
+            remediation="Validate target URLs against an explicit allowlist of schemes and hosts, and block private/link-local IP ranges.",
+        )
 
-        # Rule 12: CWE-489 Debug mode enabled via app.run(debug=True)
-        if attr_name == "run":
-            debug_kw = _kwarg_value(node, "debug")
-            if _is_const_bool(debug_kw, True):
-                self._add(
-                    rule_id="sast.cwe-489.debug-enabled",
-                    title="Web server launched with debug=True",
-                    cwe="CWE-489",
-                    severity=Severity.MEDIUM,
-                    confidence=0.92,
-                    node=node,
-                    summary="app.run(debug=True) enables interactive debugger / arbitrary code execution if exposed.",
-                    remediation="Set debug=False in production and run behind a production WSGI/ASGI server.",
-                )
+    def _check_debug_enabled(self, node: ast.Call, resolved: str, attr_name: str) -> None:
+        if attr_name == "run" and _is_const_bool(_kwarg_value(node, "debug"), True):
+            self._add(
+                rule_id="sast.cwe-489.debug-enabled",
+                title="Web server launched with debug=True",
+                cwe="CWE-489",
+                severity=Severity.MEDIUM,
+                confidence=0.92,
+                node=node,
+                summary="app.run(debug=True) enables interactive debugger / arbitrary code execution if exposed.",
+                remediation="Set debug=False in production and run behind a production WSGI/ASGI server.",
+            )
 
-        # Rule 13: CWE-22 ZipSlip via tarfile/zipfile extractall without filter
+    def _check_zipslip(self, node: ast.Call, resolved: str, attr_name: str) -> None:
         if attr_name == "extractall":
-            filter_kw = _kwarg_value(node, "filter")
-            members_kw = _kwarg_value(node, "members")
-            if filter_kw is None and members_kw is None:
+            if _kwarg_value(node, "filter") is None and _kwarg_value(node, "members") is None:
                 self._add(
                     rule_id="sast.cwe-022.zipslip",
                     title="Unsafe archive extraction (ZipSlip) via extractall()",
@@ -619,38 +622,33 @@ class _PythonSASTVisitor(ast.NodeVisitor):
                     remediation="Pass filter='data' (Python 3.12+ tarfile) or validate every archive member's resolved path before extraction.",
                 )
 
-        # Rule 14: CWE-347 JWT signature verification disabled
-        if resolved in ("jwt.decode", "jose.jwt.decode") or (attr_name == "decode" and "jwt" in resolved.lower()):
-            verify_kw = _kwarg_value(node, "verify")
-            options_kw = _kwarg_value(node, "options")
-            algs_kw = _kwarg_value(node, "algorithms")
-            disabled_verify = _is_const_bool(verify_kw, False)
-            if isinstance(options_kw, ast.Dict):
-                for k, v in zip(options_kw.keys, options_kw.values):
-                    if (
-                        isinstance(k, ast.Constant)
-                        and k.value == "verify_signature"
-                        and _is_const_bool(v, False)
-                    ):
-                        disabled_verify = True
-            has_none_alg = False
-            if isinstance(algs_kw, (ast.List, ast.Tuple)):
-                for elt in algs_kw.elts:
-                    if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.lower() == "none":
-                        has_none_alg = True
-            if disabled_verify or has_none_alg:
-                self._add(
-                    rule_id="sast.cwe-347.jwt-no-verify",
-                    title="JWT signature verification disabled or 'none' algorithm permitted",
-                    cwe="CWE-347",
-                    severity=Severity.CRITICAL,
-                    confidence=0.95,
-                    node=node,
-                    summary="JWT token decoded without signature verification allows forged authentication tokens.",
-                    remediation="Always verify JWT signatures using an explicit strong algorithm allowlist (e.g., HS256, RS256).",
-                )
+    def _check_jwt_no_verify(self, node: ast.Call, resolved: str, attr_name: str) -> None:
+        if not (resolved in ("jwt.decode", "jose.jwt.decode") or (attr_name == "decode" and "jwt" in resolved.lower())):
+            return
+        disabled_verify = _is_const_bool(_kwarg_value(node, "verify"), False)
+        options_kw = _kwarg_value(node, "options")
+        if isinstance(options_kw, ast.Dict):
+            for k, v in zip(options_kw.keys, options_kw.values):
+                if isinstance(k, ast.Constant) and k.value == "verify_signature" and _is_const_bool(v, False):
+                    disabled_verify = True
+        algs_kw = _kwarg_value(node, "algorithms")
+        has_none_alg = isinstance(algs_kw, (ast.List, ast.Tuple)) and any(
+            isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.lower() == "none"
+            for elt in algs_kw.elts
+        )
+        if disabled_verify or has_none_alg:
+            self._add(
+                rule_id="sast.cwe-347.jwt-no-verify",
+                title="JWT signature verification disabled or 'none' algorithm permitted",
+                cwe="CWE-347",
+                severity=Severity.CRITICAL,
+                confidence=0.95,
+                node=node,
+                summary="JWT token decoded without signature verification allows forged authentication tokens.",
+                remediation="Always verify JWT signatures using an explicit strong algorithm allowlist (e.g., HS256, RS256).",
+            )
 
-        # Hygiene Rule 15 (LOW): CWE-400 requests.* without timeout=
+    def _check_http_missing_timeout(self, node: ast.Call, resolved: str, attr_name: str) -> None:
         if resolved in (
             "requests.get",
             "requests.post",
@@ -659,19 +657,40 @@ class _PythonSASTVisitor(ast.NodeVisitor):
             "requests.patch",
             "requests.head",
             "requests.request",
-        ):
-            if _kwarg_value(node, "timeout") is None:
-                self._add(
-                    rule_id="sast.cwe-400.http-missing-timeout",
-                    title="Outbound HTTP call missing explicit timeout",
-                    cwe="CWE-400",
-                    severity=Severity.LOW,
-                    confidence=0.88,
-                    node=node,
-                    summary=f"{resolved}() without timeout= can hang indefinitely and exhaust worker threads.",
-                    remediation="Pass an explicit timeout (e.g., timeout=(3.05, 10)).",
-                )
+        ) and _kwarg_value(node, "timeout") is None:
+            self._add(
+                rule_id="sast.cwe-400.http-missing-timeout",
+                title="Outbound HTTP call missing explicit timeout",
+                cwe="CWE-400",
+                severity=Severity.LOW,
+                confidence=0.88,
+                node=node,
+                summary=f"{resolved}() without timeout= can hang indefinitely and exhaust worker threads.",
+                remediation="Pass an explicit timeout (e.g., timeout=(3.05, 10)).",
+            )
 
+    _CALL_RULES = (
+        _check_sql_injection,
+        _check_command_injection,
+        _check_xss,
+        _check_path_traversal,
+        _check_code_injection,
+        _check_deserialization,
+        _check_weak_crypto,
+        _check_cert_validation,
+        _check_xxe,
+        _check_ssrf,
+        _check_debug_enabled,
+        _check_zipslip,
+        _check_jwt_no_verify,
+        _check_http_missing_timeout,
+    )
+
+    def visit_Call(self, node: ast.Call) -> None:
+        resolved = self._resolve_call_name(node.func)
+        attr_name = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        for rule in self._CALL_RULES:
+            rule(self, node, resolved, attr_name)
         self.generic_visit(node)
 
     def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:
