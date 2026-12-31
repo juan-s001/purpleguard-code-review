@@ -1,6 +1,7 @@
 # PurpleGuard
 
 [![PurpleGuard CI](https://github.com/juan-s001/purpleguard-code-review/actions/workflows/purpleguard-ci.yml/badge.svg)](https://github.com/juan-s001/purpleguard-code-review/actions/workflows/purpleguard-ci.yml)
+[![PyPI version](https://img.shields.io/pypi/v/purpleguard.svg)](https://pypi.org/project/purpleguard/)
 
 ![purpleguard-code-review hero](docs/images/hero.svg)
 
@@ -9,9 +10,9 @@
 Includes an optional companion CLI — **`codereview`** — for model-agnostic PR reviews (requires LLM API keys).
 
 ```bash
-# Install directly from GitHub (zero required dependencies; PyPI release pending)
-pip install "git+https://github.com/juan-s001/purpleguard-code-review.git"
-pip install "purpleguard[treesitter] @ git+https://github.com/juan-s001/purpleguard-code-review.git"
+# Install from PyPI (zero required dependencies, Python 3.11+)
+pip install purpleguard
+pip install "purpleguard[treesitter]"
 ```
 
 ### Trust Boundary (Two Tools, Separate Guarantees)
