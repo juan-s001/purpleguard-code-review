@@ -4,7 +4,7 @@ Thanks for contributing! PurpleGuard is built to stay **zero-dependency, local-f
 
 ## Development Setup
 
-Python 3.10+ (CI runs on 3.12). Core scanning and tests use only the Python standard library.
+Python 3.11+ (CI runs on 3.12; release matrix tests 3.11–3.13). Core scanning and tests use only the Python standard library.
 
 ```bash
 git clone https://github.com/juan-s001/purpleguard-code-review.git

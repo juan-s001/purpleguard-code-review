@@ -9,7 +9,7 @@ description = "Local-first deterministic AppSec (7 engines: SAST, Secrets, IaC, 
 readme = "README.md"
 license = {text = "MIT"}
 authors = [{name = "juan"}]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = []  # stdlib only for PurpleGuard + HTTP providers. boto3 is optional (Ergo only).
 keywords = [
     "security",
@@ -30,7 +30,6 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",

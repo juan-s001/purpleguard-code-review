@@ -1985,9 +1985,8 @@ def render_matrix_markdown(report: dict) -> str:
     lines.append("## Cross-model verdict agreement")
     lines.append("")
     lines.append(f"- Families ran: {cm['families_ran']} (need ≥{cm['min_families']})")
-    lines.append(f"- Agreement: "
-                 f"{f'{cm['agreement_pct']}%' if cm['agreement_pct'] is not None else 'n/a'} "
-                 f"(threshold ≥{cm['threshold_pct']:.0f}%)")
+    agr = f"{cm['agreement_pct']}%" if cm["agreement_pct"] is not None else "n/a"
+    lines.append(f"- Agreement: {agr} (threshold ≥{cm['threshold_pct']:.0f}%)")
     lines.append(f"- **Proven: {'YES' if cm['proven'] else 'NOT PROVEN'}**")
     for pair, pct in cm["per_pair_agreement_pct"].items():
         lines.append(f"  - {pair}: {pct}%")
@@ -2034,8 +2033,8 @@ def print_matrix_summary(report: dict):
               f"{s['trap_precision_pct']}%, mean quality "
               f"{s['mean_comment_quality']}/12")
     cm = report["cross_model"]
-    print(f"Cross-model agreement: "
-          f"{f'{cm['agreement_pct']}%' if cm['agreement_pct'] is not None else 'n/a'} "
+    agr = f"{cm['agreement_pct']}%" if cm["agreement_pct"] is not None else "n/a"
+    print(f"Cross-model agreement: {agr} "
           f"across {cm['families_ran']} famil"
           f"{'y' if cm['families_ran'] == 1 else 'ies'} — "
           f"{'PROVEN' if cm['proven'] else 'NOT PROVEN'}")
