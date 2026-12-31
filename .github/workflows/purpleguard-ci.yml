@@ -93,3 +93,48 @@ jobs:
           test "$ACTUAL_VER" = "purpleguard $EXPECTED_VER"
           /tmp/pg-venv/bin/purpleguard engines
           /tmp/pg-venv/bin/codereview list-models
+
+  juliet-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache upstream NIST Juliet C/C++ subset
+        uses: actions/cache@v4
+        with:
+          path: /tmp/juliet
+          key: juliet-c-sparse-v1
+
+      - name: Fetch sparse upstream Juliet corpus (8 CWEs)
+        run: |
+          if [ ! -d /tmp/juliet/testcases ]; then
+            git clone --depth 1 --filter=blob:none --sparse https://github.com/arichardson/juliet-test-suite-c.git /tmp/juliet
+            git -C /tmp/juliet sparse-checkout set \
+              testcases/CWE121_Stack_Based_Buffer_Overflow \
+              testcases/CWE122_Heap_Based_Buffer_Overflow \
+              testcases/CWE134_Uncontrolled_Format_String \
+              testcases/CWE190_Integer_Overflow \
+              testcases/CWE401_Memory_Leak \
+              testcases/CWE404_Improper_Resource_Shutdown \
+              testcases/CWE415_Double_Free \
+              testcases/CWE416_Use_After_Free
+          fi
+
+      - name: Run upstream Juliet 400-pair eval and enforce floors
+        run: |
+          python3 benchmarks/cpp/fetch_corpus.py --from-juliet-dir /tmp/juliet/testcases --output /tmp/juliet-eval-corpus --max-per-cwe 50
+          python3 benchmarks/cpp/eval_cpp.py --corpus /tmp/juliet-eval-corpus --json-out juliet-results.json
+          python3 benchmarks/cpp/check_juliet_floors.py juliet-results.json
+
+      - name: Upload juliet-results.json artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: juliet-results
+          path: juliet-results.json

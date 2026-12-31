@@ -1,0 +1,7 @@
+- id: purpleguard-scan
+  name: PurpleGuard security scan
+  description: Local-first deterministic AppSec scan (SAST, Secrets, IaC, SCA)
+  entry: purpleguard scan . --engines sast,secrets,iac,sca --fail-on high
+  language: python
+  pass_filenames: false
+  always_run: true

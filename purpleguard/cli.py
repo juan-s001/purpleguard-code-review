@@ -251,12 +251,67 @@ def build_parser() -> argparse.ArgumentParser:
     cc_p.add_argument("--pr-number", type=str, default=None, help="Explicit MR IID or PR number.")
     cc_p.add_argument("--dry-run", action="store_true", default=False, help="Print planned actions without network calls.")
 
+    # purpleguard init
+    init_p = sub.add_parser(
+        "init",
+        help="Write a starter commented purpleguard.toml configuration file.",
+    )
+    init_p.add_argument(
+        "--output",
+        type=Path,
+        default=Path("purpleguard.toml"),
+        help="Output config path (default: purpleguard.toml).",
+    )
+    init_p.add_argument(
+        "--force",
+        action="store_true",
+        default=False,
+        help="Overwrite an existing config file.",
+    )
+
     return parser
+
+
+_STARTER_CONFIG = """\
+# PurpleGuard configuration (zero-dependency TOML, Python 3.11+ tomllib).
+# Docs: https://github.com/juan-s001/purpleguard-code-review#configuring-rules-purpleguardtoml
+
+[gate]
+fail_on = "high"
+
+[sast]
+# disable = ["sast.cwe-489.debug-enabled"]
+
+[sast.per_file_ignores]
+# Prefer explicit per-rule IDs over "*".
+# "tests/fixtures/**" = ["sast.cwe-089.sql-injection"]
+
+[sast.custom]
+# extra_sql_sinks = ["db.raw_query"]
+# extra_path_sanitizers = ["clean_filename"]
+"""
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "init":
+        out_path: Path = args.output
+        if out_path.exists() and not args.force:
+            print(
+                f"Error: {out_path} already exists (pass --force to overwrite).",
+                file=sys.stderr,
+            )
+            return EXIT_CONFIG_OR_GUARDRAIL_ERROR
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(_STARTER_CONFIG, encoding="utf-8")
+        print(f"Wrote starter PurpleGuard config to {out_path}")
+        print("Next steps:")
+        print("  1. purpleguard scan . --config purpleguard.toml --fail-on high")
+        print("  2. purpleguard osv-sync   # optional: full offline OSV CVE coverage")
+        print("  3. purpleguard baseline create . -o .purpleguard-baseline.json")
+        return EXIT_PASS
 
     if args.command == "engines":
         for eng in get_all_engines():
