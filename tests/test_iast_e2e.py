@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
@@ -34,17 +35,17 @@ class TestIASTEndToEnd(unittest.TestCase):
             app_py.write_text(source, encoding="utf-8")
             obs_path = root / ".purpleguard-iast.json"
 
-            namespace: dict[str, object] = {}
-            exec(compile(source, str(app_py), "exec"), namespace)
-            find_user = namespace["find_user"]
-            assert callable(find_user)
+            spec = importlib.util.spec_from_file_location("iast_demo_app", app_py)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
 
             with IASTSession(
                 target_root=root,
                 opt_in=True,
                 env={"PURPLEGUARD_TEST_MODE": "1"},
             ) as sess:
-                find_user(_FakeConn(sess), "1 OR 1=1")
+                mod.find_user(_FakeConn(sess), "1 OR 1=1")
             sess.save(obs_path)
 
             iast_findings = load_iast_observations(obs_path)
