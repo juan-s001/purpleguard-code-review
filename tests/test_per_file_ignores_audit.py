@@ -17,7 +17,17 @@ from purpleguard.engines.sast import _PythonSASTVisitor
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 EXPECTED_IGNORES: dict[str, set[str]] = {
-    "tests/fixtures/**": {"*"},
+    "tests/fixtures/**": {
+        "sast.cpp.cwe-134.format-string",
+        "sast.cpp.cwe-190.int-overflow-alloc",
+        "sast.cpp.cwe-404.resource-leak",
+        "sast.cpp.cwe-415.double-free",
+        "sast.cpp.cwe-416.use-after-free",
+        "sast.cpp.cwe-676.unchecked-scanf",
+        "sast.cpp.cwe-787.buffer-overflow",
+        "sast.cwe-089.sql-injection",
+        "secrets.generic-assignment",
+    },
     "tests/test_core_engine.py": {
         "secrets.private-key",
         "secrets.generic-assignment",
@@ -45,7 +55,9 @@ class TestPerFileIgnoresAudit(unittest.TestCase):
             "purpleguard.toml [sast.per_file_ignores] changed — review exemptions carefully and update EXPECTED_IGNORES.",
         )
         self.assertEqual(len(actual), 8)
-        self.assertEqual(sum(len(rules) for rules in actual.values()), 11)
+        self.assertEqual(sum(len(rules) for rules in actual.values()), 19)
+        for pattern, rules in actual.items():
+            self.assertNotIn("*", rules, f"Blanket '*' ignore forbidden for {pattern}")
 
     def test_table_driven_rule_registries_have_unique_ids(self) -> None:
         k8s_ids = [r.rule_id for r in _K8S_LINE_RULES]

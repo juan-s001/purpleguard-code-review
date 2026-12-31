@@ -27,3 +27,7 @@ specification in [REQUIREMENTS.md](REQUIREMENTS.md) and [DESIGN.md](DESIGN.md).
 - **Original spec**: Cryptographically signed pentest scope file (unspecified algorithm).
 - **Current implementation** (`purpleguard/guardrails.py`, `purpleguard/engines/pentest.py`): Supports asymmetric `SSH-ED25519` via OpenSSH `ssh-keygen -Y sign/verify` (preferred; CI verifiers hold only `allowed_signers`) alongside backwards-compatible `HMAC-SHA256`, both capped at **1–168 hours** validity and bound to `key_id`.
 - **Rationale**: Prevents CI runners or verifiers from holding the signing secret needed to mint new engagement scopes.
+
+## ADR-006: Single Distribution (`purpleguard`), Two CLIs, and Python 3.11–3.13 Policy
+- **Decision**: Ship both `purpleguard` (primary deterministic scanner) and `codereview` (optional multi-model PR reviewer companion) in one zero-dependency PyPI distribution (`purpleguard`) with separate exit-code contracts (`0/1/2/3` vs verdict exit codes). Revisit a two-package monorepo split only when either half has 10+ external users requesting the other half's absence.
+- **Python & typing policy**: `requires-python = ">=3.11"` (matches stdlib `tomllib` with zero dependencies). Release matrix tests Python `3.11`, `3.12`, and `3.13`. `[tool.mypy]` pins `python_version = "3.12"` to match the primary CI runner.

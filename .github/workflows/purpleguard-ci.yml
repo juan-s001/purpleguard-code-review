@@ -88,5 +88,8 @@ jobs:
           assert (protocol.BUNDLE_ROOT / "protocol" / "escalation.yaml").is_file()
           print(f"Wheel smoke OK: {len(loaded.packs)} language packs loaded from {packs.BUNDLE_ROOT}")
           '
+          EXPECTED_VER="$(cat "$GITHUB_WORKSPACE/VERSION" | tr -d '[:space:]')"
+          ACTUAL_VER="$(/tmp/pg-venv/bin/purpleguard --version)"
+          test "$ACTUAL_VER" = "purpleguard $EXPECTED_VER"
           /tmp/pg-venv/bin/purpleguard engines
           /tmp/pg-venv/bin/codereview list-models

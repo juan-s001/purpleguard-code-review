@@ -4,7 +4,14 @@ All notable changes. Versions follow semver for the unified `purpleguard`
 distribution (`purpleguard/` + `codereview/`); language packs are versioned
 independently (see `languages/<pack>/CHANGELOG.md`).
 
-## 1.1.0 — 2026-12-22 — PurpleGuard 7-Engine AppSec + PyPI Packaging (`purpleguard`)
+## 1.1.1 — 2026-12-31 — Release Polish, Explicit Suppressions & Post-Publish PyPI Check
+
+- **PyPI README refresh:** Re-published after updating `README.md` to lead with `pip install purpleguard` and the PyPI version badge.
+- **No blanket self-scan ignores:** Replaced `"tests/fixtures/**" = ["*"]` in `purpleguard.toml` with the 9 exact rule IDs triggered by test fixtures, enforced by `tests/test_per_file_ignores_audit.py`.
+- **Release & contract guardrails:** Added `tests/test_version_sync.py` (`VERSION`, `pyproject.toml`, `purpleguard.__version__`, `CHANGELOG.md`), `tests/test_exit_codes.py` (`0`/`1`/`2`/`3` contract), `ADR-006` (single distribution & Python 3.11–3.13 / mypy 3.12 matrix), and post-publish `verify-pypi-install` job in `.github/workflows/publish.yml`.
+- **Honest docs:** Fixed the stale 6-advisory SCA note in `README.md`, clarified DAST (`ready (GET probes)`) and IAST (`ready (test-only)`), and corrected the `1.1.0` release date to `2026-12-31`.
+
+## 1.1.0 — 2026-12-31 — PurpleGuard 7-Engine AppSec + PyPI Packaging (`purpleguard`)
 
 ### PurpleGuard Deterministic Security Suite
 - **All 7 engines `[ready]`**: SAST (C/C++ AST + Python AST & inter-procedural taint + JS/TS/Go/Java multi-line taint & optional Tree-sitter), Secrets (providers, Google `AIza`, JWT, 40-char AWS secret, `--git-history`, strict redaction), IaC (Terraform graph, RDS/IAM, Dockerfile, Kubernetes PSS + `hostPath`/`docker.sock`/`:latest`/flow-style YAML/`cluster-admin`, CloudFormation), SCA (offline OSV ranges + `affected[].versions`, static import reachability, CycloneDX 1.5 & SPDX 2.3 SBOM, opt-in `purpleguard osv-sync`), localhost-safe DAST, test-only IAST (`sys.addaudithook`), and Assisted Pentest (asymmetric `SSH-ED25519` or `HMAC-SHA256` signed scope capped at 1–168h, OWASP WSTG plan, manual ledger, scoped retest).

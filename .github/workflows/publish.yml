@@ -70,6 +70,9 @@ jobs:
           assert (protocol.BUNDLE_ROOT / "protocol" / "escalation.yaml").is_file()
           print(f"Release wheel smoke OK: {len(loaded.packs)} packs loaded from {packs.BUNDLE_ROOT}")
           '
+          EXPECTED_VER="$(cat "$GITHUB_WORKSPACE/VERSION" | tr -d '[:space:]')"
+          ACTUAL_VER="$(/tmp/pg-release-venv/bin/purpleguard --version)"
+          test "$ACTUAL_VER" = "purpleguard $EXPECTED_VER"
           /tmp/pg-release-venv/bin/purpleguard engines
           /tmp/pg-release-venv/bin/codereview list-models
 
@@ -95,3 +98,34 @@ jobs:
 
       - name: Publish to PyPI via Trusted Publishing
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  verify-pypi-install:
+    needs: publish-pypi
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify clean install directly from PyPI
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          python3 -m venv /tmp/pg-pypi-venv
+          for attempt in 1 2 3 4 5; do
+            if /tmp/pg-pypi-venv/bin/pip install --no-cache-dir --no-deps "purpleguard==${VER}"; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Failed to install purpleguard==${VER} from PyPI after 5 attempts"
+              exit 1
+            fi
+            echo "Waiting for PyPI index propagation (attempt $attempt/5)..."
+            sleep 15
+          done
+          cd /tmp
+          ACTUAL_VER="$(/tmp/pg-pypi-venv/bin/purpleguard --version)"
+          echo "Installed: $ACTUAL_VER"
+          test "$ACTUAL_VER" = "purpleguard $VER"
+          /tmp/pg-pypi-venv/bin/purpleguard engines

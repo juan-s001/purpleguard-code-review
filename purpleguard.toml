@@ -2,7 +2,17 @@
 
 [sast.per_file_ignores]
 # Intentional vulnerable test fixtures & test harnesses
-"tests/fixtures/**" = ["*"]
+"tests/fixtures/**" = [
+    "sast.cpp.cwe-134.format-string",
+    "sast.cpp.cwe-190.int-overflow-alloc",
+    "sast.cpp.cwe-404.resource-leak",
+    "sast.cpp.cwe-415.double-free",
+    "sast.cpp.cwe-416.use-after-free",
+    "sast.cpp.cwe-676.unchecked-scanf",
+    "sast.cpp.cwe-787.buffer-overflow",
+    "sast.cwe-089.sql-injection",
+    "secrets.generic-assignment",
+]
 "tests/test_core_engine.py" = ["secrets.private-key", "secrets.generic-assignment", "secrets.jwt-token"]
 "tests/test_traceability_fixes.py" = ["secrets.generic-assignment", "sast.cwe-022.path-traversal"]
 "tests/test_inputs_cli.py" = ["sast.cwe-022.path-traversal"]
