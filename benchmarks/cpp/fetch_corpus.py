@@ -332,8 +332,9 @@ REAL_CVES: list[dict[str, str]] = [
 
 
 # ---------------------------------------------------------------------------
-# 2. NIST Juliet C/C++ Curated Suite Generator (208 good/bad pairs across 8 CWEs)
+# 2. Built-In Synthetic Juliet-Modeled Template Suite (208 good/bad pairs across 8 CWEs)
 #    26 flow/sink variants per CWE x 8 CWEs = 208 pairs (416 C/C++ files)
+#    NOTE: These are synthetic templates, NOT upstream NIST SARD Juliet files.
 # ---------------------------------------------------------------------------
 def _juliet_variants_for_cwe(cwe: str) -> list[tuple[str, str, str]]:
     """Return 26 (variant_tag, bad_code, good_code) tuples modeled on NIST Juliet C/C++."""

@@ -72,6 +72,7 @@ packages = [
     "codereview._bundle.prompts",
     "codereview._bundle.profiles",
     "purpleguard",
+    "purpleguard.data",
     "purpleguard.engines",
 ]
 
@@ -86,6 +87,7 @@ packages = [
 "codereview._bundle.profiles" = "profiles"
 
 [tool.setuptools.package-data]
+"purpleguard.data" = ["*.json"]
 "codereview._bundle.languages" = ["**/*.yaml", "**/*.yml", "**/*.md"]
 "codereview._bundle.standard" = ["**/*.yaml", "**/*.yml", "**/*.md"]
 "codereview._bundle.protocol" = ["**/*.yaml", "**/*.yml", "**/*.md"]

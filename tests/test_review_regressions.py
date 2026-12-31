@@ -31,16 +31,18 @@ class TestReviewRegressions(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # Without --osv-db: must emit visible warning in notes and terminal output
+            # Without --osv-db: uses bundled offline OSV snapshot and flags known CVEs
             report = run_scan(root, selected_engines=["sca"])
             sca_res = report.engine_results[0]
             self.assertTrue(
-                any(n.startswith("WARNING:") and "--osv-db" in n for n in sca_res.notes),
+                any("bundled offline OSV snapshot" in n and "--osv-db" in n for n in sca_res.notes),
                 sca_res.notes,
             )
+            self.assertGreaterEqual(len(sca_res.findings), 3)
             term = format_terminal(report, evaluate_gate(report.findings, GatePolicy()))
-            self.assertIn("WARNING:", term)
-            self.assertIn("--osv-db", term)
+            self.assertIn("requests@2.19.0", term)
+            self.assertIn("django@2.2.0", term)
+            self.assertIn("flask@0.12", term)
 
             # With --osv-db containing an advisory that ONLY lists affected[].versions
             osv_dir = root / "osv"

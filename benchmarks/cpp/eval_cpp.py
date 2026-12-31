@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Evaluate PurpleGuard C/C++ AST SAST against NIST Juliet (>=200 pairs) + real CVEs (>=12 pairs).
+"""Evaluate PurpleGuard C/C++ heuristic analyzer against either:
+- the built-in synthetic suite (208 Juliet-modeled template pairs + 12 CVE-inspired patterns), OR
+- an imported upstream NIST SARD Juliet 1.3 sample (400 pairs via `fetch_corpus.py --from-juliet-dir`).
 
 Computes per-CWE Recall (TPR), False Positive Rate (FPR), Precision, F1,
 throughput (files/sec), and median latency, and generates benchmarks/cpp/RESULTS.md.

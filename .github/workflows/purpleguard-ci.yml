@@ -83,10 +83,10 @@ jobs:
           for forbidden in ("languages", "standard", "protocol", "schemas", "prompts", "profiles"):
               assert not (sp / forbidden).exists(), f"Top-level collision in site-packages: {forbidden}"
           assert packs.BUNDLE_ROOT.name == "_bundle", packs.BUNDLE_ROOT
-          loaded = packs.load_builtin_packs()
-          assert len(loaded) >= 13, len(loaded)
+          loaded = packs.discover_packs()
+          assert len(loaded.packs) >= 13, len(loaded.packs)
           assert (protocol.BUNDLE_ROOT / "protocol" / "escalation.yaml").is_file()
-          print(f"Wheel smoke OK: {len(loaded)} language packs loaded from {packs.BUNDLE_ROOT}")
+          print(f"Wheel smoke OK: {len(loaded.packs)} language packs loaded from {packs.BUNDLE_ROOT}")
           '
           /tmp/pg-venv/bin/purpleguard engines
           /tmp/pg-venv/bin/codereview list-models

@@ -1,10 +1,12 @@
-# purpleguard-code-review
+# PurpleGuard
 
 [![PurpleGuard CI](https://github.com/juan-s001/purpleguard-code-review/actions/workflows/purpleguard-ci.yml/badge.svg)](https://github.com/juan-s001/purpleguard-code-review/actions/workflows/purpleguard-ci.yml)
 
 ![purpleguard-code-review hero](docs/images/hero.svg)
 
-**Local-first deterministic AppSec (7 engines) + portable, model-agnostic code review in one zero-dependency Python CLI.**
+**Local-first, zero-dependency deterministic AppSec scanner (7 engines: SAST, Secrets, IaC, SCA + SBOM, DAST, IAST, Pentest).**
+
+Includes an optional companion CLI — **`codereview`** — for model-agnostic PR reviews (requires LLM API keys).
 
 ```bash
 # Install directly from GitHub (zero required dependencies; PyPI release pending)
@@ -12,12 +14,12 @@ pip install "git+https://github.com/juan-s001/purpleguard-code-review.git"
 pip install "purpleguard[treesitter] @ git+https://github.com/juan-s001/purpleguard-code-review.git"
 ```
 
-`purpleguard-code-review` unifies two complementary layers without blurring their trust boundary:
+### Trust Boundary (Two Tools, Separate Guarantees)
 
-1. **PurpleGuard (`purpleguard`)** — A deterministic, corpus-verified security engine suite (**SAST, Secrets, IaC, SCA + SBOM, DAST, IAST, Assisted Pentest**) that produces one normalized finding list ranked by `severity × confidence`, one cross-engine correlation layer (`CONFIRMED`), one baseline, and one CI gate—with **zero LLM guesswork and zero cloud upload**.
-2. **Code Review (`codereview`)** — A 7-stage, model-agnostic PR reviewer (**Muse, Gemini, Claude, Ergo, Kimi, or any OpenAI-compatible model**) across dimensions **D1–D14** with a stage-5 evidence verification gate, 13 language packs (95 rules), and a deterministic verdict engine (`REQUEST_CHANGES`, `NEEDS_HUMAN`, `INCONCLUSIVE`, `APPROVE_WITH_COMMENTS`, `APPROVE`).
+- **PurpleGuard (`purpleguard`) — Primary tool (deterministic, zero network by default):** Runs 7 corpus-tested security engines (**SAST, Secrets, IaC, SCA + SBOM, DAST, IAST, Assisted Pentest**) producing one normalized finding list ranked by `severity × confidence`, cross-engine correlation (`CONFIRMED`), baselines, SARIF 2.1.0, and a CI gate — with **no LLM guesswork and no cloud upload**.
+- **Companion: `codereview` (optional, probabilistic, requires API keys):** A 7-stage, model-agnostic PR reviewer (**Muse, Gemini, Claude, Ergo, Kimi, or any OpenAI-compatible model**) across dimensions **D1–D14** with a stage-5 evidence gate, 13 language packs (95 rules), and a deterministic verdict engine.
 
-When run together (`codereview review ... --purpleguard`), PurpleGuard’s deterministic `D5` (Security) findings flow directly into the review report and verdict trace—so an LLM can explain impact in context, **never** invent or dismiss a deterministic security finding.
+When combined (`codereview review ... --purpleguard`), PurpleGuard’s deterministic `D5` (Security) findings flow into the review report and verdict trace — an LLM can explain impact in context, **never** invent or dismiss a deterministic security finding.
 
 ---
 
@@ -27,7 +29,7 @@ When run together (`codereview review ... --purpleguard`), PurpleGuard’s deter
 
 | Engine | Status | Targets / Formats | Key Capabilities |
 |---|:---:|---|---|
-| **SAST** | `ready` | **C/C++**, **Python**, **JS/TS**, **Go**, **Java** | **C/C++ AST & memory-safety taint engine** (`CWE-190/122`, `CWE-787/121`, `CWE-416/415`, `CWE-404/401/775`, `CWE-134/242/676`) with SARIF 2.1.0 `codeFlows`; Python AST + bounded inter-procedural taint; 41+ multi-language rules; Semgrep-style `[[sast.custom_rules]]`. |
+| **SAST** | `ready` | **C/C++**, **Python**, **JS/TS**, **Go**, **Java** | **C/C++ heuristic memory-safety & taint analyzer** (`cpp_ast.py`: tokenizer + regex/rule-based; `CWE-190/122`, `CWE-787/121`, `CWE-416/415`, `CWE-404/401/775`, `CWE-134/242/676`) with SARIF 2.1.0 `codeFlows`; Python AST + bounded inter-procedural taint; 41+ multi-language rules; Semgrep-style `[[sast.custom_rules]]`. |
 | **Secrets** | `ready` | Any source/config file + **Git history** | AWS, GitHub, Stripe, OpenAI, Anthropic, PyPI, npm, SendGrid, Slack, PEM keys, DB URIs, high-entropy assignments, `[[secrets.custom_rules]]`, `--git-history` commit diff scanning, strict redaction everywhere, `rotate-first` remediation. |
 | **IaC** | `ready` | Terraform, Kubernetes, Dockerfile, CloudFormation | **Terraform cross-resource S3 graph checks**, Kubernetes Pod Security Standards & `cluster-admin` RBAC, Dockerfile (`:latest`, `ADD http`, `chmod 777`, root user, hardcoded `ENV`/`ARG` secrets), CloudFormation ingress/encryption/IAM. |
 | **SCA** | `ready` | `requirements.txt`, `poetry.lock`, `package-lock.json`, `go.mod`/`go.sum`, `Cargo.lock` | Offline OSV advisory matching (`--osv-db`), **static import reachability prioritization** (`[REACHABLE]` vs `[LOCKFILE-ONLY]`), local **CycloneDX 1.5** & **SPDX 2.3** SBOM generation, zero auto-bump. |
@@ -240,10 +242,10 @@ First rule that matches wins:
 Pure Python stdlib `unittest` — no external test runner required:
 
 ```bash
-# Full 175-test unit, corpus, benchmark, guardrail & integration suite
+# Full 202+ test unit, corpus, benchmark, guardrail & integration suite
 python3 -m unittest discover -s tests -v
 
-# C/C++ NIST Juliet (208 pairs) + Real CVE (12 pairs) benchmark
+# Built-in synthetic C/C++ regression suite (208 Juliet-modeled template pairs + 12 CVE-inspired patterns)
 python3 benchmarks/cpp/fetch_corpus.py
 python3 benchmarks/cpp/eval_cpp.py
 
@@ -253,6 +255,8 @@ python3 adapters/smoke_test.py              # 7 adapter tests, OK
 python3 golden/runner.py validate           # 26 golden cases, OK
 python3 golden/tests_negative_controls.py   # 11 negative controls, OK
 ```
+
+See [SUPPRESSIONS.md](SUPPRESSIONS.md) for the audited `purpleguard.toml` self-scan exemptions, [SECURITY.md](SECURITY.md) for vulnerability reporting & scope, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
 ---
 
@@ -272,16 +276,17 @@ purpleguard/                  Deterministic 7-engine AppSec CLI (`python3 -m pur
     sast_multilang.py         JS/TS, Go, Java, and fallback C/C++ deterministic analyzers
     secrets.py                Provider + entropy + custom rules + git history scanner + strict redaction
     iac.py                    Terraform + S3 graph checks, K8s PSS/RBAC, Dockerfile, CloudFormation
-    sca.py                    Lockfile parsers, offline OSV matcher, import reachability, CycloneDX/SPDX SBOM
+    sca.py                    Lockfile parsers, offline OSV matcher, bundled snapshot, import reachability, CycloneDX/SPDX SBOM
     dast.py                   Code-to-API route discovery + safe non-destructive localhost probes
     iast.py                   Test-only sys.addaudithook runtime sensor (production-blocked)
     pentest.py                HMAC-signed scope, OWASP WSTG plan, manual ledger, targeted retest
 
 benchmarks/cpp/               Reproducible C/C++ SAST benchmark harness
-  fetch_corpus.py             208 NIST Juliet good/bad pairs + 12 real-world C/C++ CVE pairs
+  fetch_corpus.py             Built-in synthetic suite (208 Juliet-modeled template pairs + 12 CVE-inspired patterns) OR `--from-juliet-dir` (400 upstream NIST Juliet 1.3 pairs)
   eval_cpp.py  RESULTS.md     Recall, FPR, Precision, F1, latency/throughput & honest limitations
+  UPSTREAM_JULIET_RESULTS.md  Results from real upstream NIST SARD Juliet C/C++ 1.3 (400 pairs / 800 files)
 
-codereview/                   Portable 7-stage multi-model code reviewer (`python3 -m codereview`)
+codereview/                   Optional companion: 7-stage multi-model PR reviewer (`python3 -m codereview`)
   cli.py  reviewer.py         review (--purpleguard) / security-* / list-models / self-check / golden
   purpleguard_bridge.py       Maps PurpleGuard findings to verified D5 ContractFindings
   findings.py  verdict.py     Canonical finding schema, line-shift-stable fingerprints, verdict rules
@@ -295,5 +300,5 @@ languages/                    13 language packs, 95 rules
 golden/                       26-case golden benchmark suite (FR-15)
 adapters/                     MCP server, agent skill, prompt bundle, CI & MR comment wrappers
 docs/                         TRACEABILITY.md + purpleguard/ (DESIGN.md, REQUIREMENTS.md) + SVG diagrams
-tests/                        175 unittest suites + C/C++ & Python regression fixtures
+tests/                        202+ unittest suites + C/C++ & Python regression fixtures
 ```

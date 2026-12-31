@@ -1,0 +1,32 @@
+name: Refresh OSV Advisory Snapshot
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Weekly on Monday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync-osv-bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync offline OSV advisory bundles
+        run: |
+          python3 -m purpleguard osv-sync --ecosystems PyPI,npm,Go,crates.io --output osv-bundle
+
+      - name: Upload refreshed OSV bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: purpleguard-osv-bundle
+          path: osv-bundle/*.osv.json
+          retention-days: 30

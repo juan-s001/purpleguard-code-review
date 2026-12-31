@@ -1,0 +1,160 @@
+[
+  {
+    "id": "GHSA-j8r2-6x86-q33q",
+    "summary": "Requests Proxy-Authorization header leaked to destination servers on redirect.",
+    "severity": [{"type": "CVSS_V3", "score": "MEDIUM"}],
+    "database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-200"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "requests"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.31.0"}]}]}]
+  },
+  {
+    "id": "GHSA-9wx4-h78v-vm56",
+    "summary": "Requests verify=False setting leaks across subsequent requests in the same Session.",
+    "severity": [{"type": "CVSS_V3", "score": "MEDIUM"}],
+    "database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-295"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "requests"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.32.0"}]}]}]
+  },
+  {
+    "id": "GHSA-6c3j-c64m-qhgq",
+    "summary": "Django potential SQL injection in QuerySet.annotate()/aggregate()/extra().",
+    "database_specific": {"severity": "CRITICAL", "cwe_ids": ["CWE-89"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "django"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "3.2"}, {"fixed": "3.2.14"}]}]}]
+  },
+  {
+    "id": "GHSA-2gwj-7jmv-h26r",
+    "summary": "Django potential denial-of-service in Truncator and urlize helpers.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-1333"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "django"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "4.2.15"}]}]}]
+  },
+  {
+    "id": "GHSA-m2qf-hxjv-5gpq",
+    "summary": "Flask possible disclosure of permanent session cookie due to missing Vary: Cookie header.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-539"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "flask"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.3.2"}]}]}]
+  },
+  {
+    "id": "GHSA-2g68-c3qc-8985",
+    "summary": "Werkzeug debugger vulnerable to remote execution in certain configurations.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-94"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "werkzeug"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.0.3"}]}]}]
+  },
+  {
+    "id": "GHSA-h4gh-qq45-vh27",
+    "summary": "cryptography NULL pointer dereference when parsing crafted PKCS#12 files.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-476"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "cryptography"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "42.0.4"}]}]}]
+  },
+  {
+    "id": "GHSA-3f63-hfp8-52jq",
+    "summary": "Pillow arbitrary code execution via ImageMath.eval().",
+    "database_specific": {"severity": "CRITICAL", "cwe_ids": ["CWE-94"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "pillow"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "10.2.0"}]}]}]
+  },
+  {
+    "id": "GHSA-8q59-q68h-6hv4",
+    "summary": "PyYAML arbitrary code execution via full_load/FullLoader.",
+    "database_specific": {"severity": "CRITICAL", "cwe_ids": ["CWE-502"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "pyyaml"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "5.4"}]}]}]
+  },
+  {
+    "id": "GHSA-g4mx-q9vg-27p4",
+    "summary": "urllib3 leaks Cookie header on cross-origin redirects.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-200"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "urllib3"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.26.18"}]}]}]
+  },
+  {
+    "id": "GHSA-34jh-p97f-mpxf",
+    "summary": "urllib3 does not strip Proxy-Authorization header on cross-origin redirects.",
+    "database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-200"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "urllib3"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.2.2"}]}]}]
+  },
+  {
+    "id": "GHSA-h75v-3vvj-5mfj",
+    "summary": "Jinja2 XSS via xmlattr filter attribute injection.",
+    "database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-79"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "jinja2"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.1.4"}]}]}]
+  },
+  {
+    "id": "GHSA-248v-346w-9cwc",
+    "summary": "certifi includes removed GLOBALTRUST root certificates.",
+    "database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-295"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "certifi"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2024.7.4"}]}]}]
+  },
+  {
+    "id": "GHSA-cx63-2mw6-8hw5",
+    "summary": "setuptools remote code execution via PackageIndex.download().",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-78"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "setuptools"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "70.0.0"}]}]}]
+  },
+  {
+    "id": "GHSA-547r-qmjm-8hvw",
+    "summary": "aiohttp HTTP request smuggling and directory traversal via static file handling.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-22"]},
+    "affected": [{"package": {"ecosystem": "PyPI", "name": "aiohttp"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "3.9.4"}]}]}]
+  },
+  {
+    "id": "GHSA-35jh-r3h4-6jhm",
+    "summary": "Lodash command/template injection via template function.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-94"]},
+    "affected": [{"package": {"ecosystem": "npm", "name": "lodash"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "4.17.21"}]}]}]
+  },
+  {
+    "id": "GHSA-xvch-5gv4-984h",
+    "summary": "minimist prototype pollution vulnerability.",
+    "database_specific": {"severity": "CRITICAL", "cwe_ids": ["CWE-1321"]},
+    "affected": [{"package": {"ecosystem": "npm", "name": "minimist"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.2.6"}]}]}]
+  },
+  {
+    "id": "GHSA-wf5p-g6vw-rhxx",
+    "summary": "axios CSRF vulnerability exposing XSRF-TOKEN header on cross-origin requests.",
+    "database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-352"]},
+    "affected": [{"package": {"ecosystem": "npm", "name": "axios"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.6.0"}]}]}]
+  },
+  {
+    "id": "GHSA-c2qf-rxjj-qqgw",
+    "summary": "semver regular expression denial of service (ReDoS).",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-1333"]},
+    "affected": [{"package": {"ecosystem": "npm", "name": "semver"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "7.5.2"}]}]}]
+  },
+  {
+    "id": "GHSA-27h2-hvpr-p74q",
+    "summary": "jsonwebtoken signature verification bypass / improper key handling.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-347"]},
+    "affected": [{"package": {"ecosystem": "npm", "name": "jsonwebtoken"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "9.0.0"}]}]}]
+  },
+  {
+    "id": "GHSA-rv95-896h-c2vc",
+    "summary": "express open redirect vulnerability in res.location() and res.redirect().",
+    "database_specific": {"severity": "MODERATE", "cwe_ids": ["CWE-601"]},
+    "affected": [{"package": {"ecosystem": "npm", "name": "express"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "4.19.2"}]}]}]
+  },
+  {
+    "id": "GHSA-f8q6-p94x-37v3",
+    "summary": "tar arbitrary file creation/overwrite via symlink path traversal.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-22"]},
+    "affected": [{"package": {"ecosystem": "npm", "name": "tar"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "6.1.9"}]}]}]
+  },
+  {
+    "id": "GO-2024-2687",
+    "summary": "golang.org/x/net HTTP/2 CONTINUATION flood denial of service.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-400"]},
+    "affected": [{"package": {"ecosystem": "Go", "name": "golang.org/x/net"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.23.0"}]}]}]
+  },
+  {
+    "id": "GO-2022-1059",
+    "summary": "golang.org/x/text denial of service via crafted Accept-Language header.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-400"]},
+    "affected": [{"package": {"ecosystem": "Go", "name": "golang.org/x/text"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.3.8"}]}]}]
+  },
+  {
+    "id": "GO-2024-3321",
+    "summary": "golang.org/x/crypto/ssh denial of service via misuse of ServerConfig.PublicKeyCallback.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-287"]},
+    "affected": [{"package": {"ecosystem": "Go", "name": "golang.org/x/crypto"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "0.31.0"}]}]}]
+  },
+  {
+    "id": "RUSTSEC-2022-0013",
+    "summary": "regex crate exponential backtracking DoS on untrusted patterns.",
+    "database_specific": {"severity": "HIGH", "cwe_ids": ["CWE-1333"]},
+    "affected": [{"package": {"ecosystem": "crates.io", "name": "regex"}, "ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "1.5.5"}]}]}]
+  }
+]

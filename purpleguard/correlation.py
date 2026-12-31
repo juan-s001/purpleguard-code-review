@@ -56,6 +56,12 @@ def _can_correlate(a: Finding, b: Finding) -> bool:
             return True
         if a.location.resource and b.location.resource and a.location.resource == b.location.resource:
             return True
+        if (a.location.kind == "endpoint") != (b.location.kind == "endpoint"):
+            src, ep = (a, b) if b.location.kind == "endpoint" else (b, a)
+            if src.location.symbol and ep.location.endpoint:
+                ep_parts = ep.location.endpoint.strip().split()[-1].strip("/").split("/")
+                if src.location.symbol in ep_parts:
+                    return True
 
     # Endpoint + parameter match (e.g., SAST+DAST)
     if (

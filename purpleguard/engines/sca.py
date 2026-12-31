@@ -593,13 +593,18 @@ class SCAEngine(SecurityEngine):
 
     def run(self, context: ScanContext) -> EngineResult:
         components = discover_components(context.target, context.files)
+        bundled_snapshot = Path(__file__).resolve().parent.parent / "data" / "advisories.osv.json"
         effective_db = context.sca_advisory_db
+        using_bundled_snapshot = False
         if effective_db is None:
             env_db = os.environ.get("PURPLEGUARD_OSV_DB")
             if env_db and Path(env_db).exists():
                 effective_db = Path(env_db)
             elif DEFAULT_OSV_CACHE_DIR.is_dir() and any(DEFAULT_OSV_CACHE_DIR.glob("*.osv.json")):
                 effective_db = DEFAULT_OSV_CACHE_DIR
+            elif bundled_snapshot.is_file():
+                effective_db = bundled_snapshot
+                using_bundled_snapshot = True
         advisories = load_local_advisories(effective_db)
         imported = discover_imported_packages(context.target, context.files)
 
@@ -681,7 +686,12 @@ class SCAEngine(SecurityEngine):
             and effective_db.exists()
             and len(advisories) > len(_BUILTIN_ADVISORIES)
         )
-        if used_external_db:
+        if using_bundled_snapshot:
+            notes.append(
+                f"Loaded {len(advisories)} advisory record(s) from the bundled offline OSV snapshot "
+                "(common PyPI/npm/Go/crates.io CVEs). For full ecosystem coverage, run `purpleguard osv-sync` or pass --osv-db <path>."
+            )
+        elif used_external_db:
             notes.append(
                 f"Loaded {len(advisories) - len(_BUILTIN_ADVISORIES)} offline OSV advisory record(s) from {effective_db}."
             )
