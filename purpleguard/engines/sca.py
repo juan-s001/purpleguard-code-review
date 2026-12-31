@@ -133,10 +133,58 @@ def make_purl(ecosystem: str, name: str, version: str) -> str:
     return f"pkg:{ptype}/{name}@{version}"
 
 
-def _version_tuple(ver: str) -> tuple[int, ...]:
-    cleaned = ver.strip().lstrip("vV")
-    nums = [int(p) for p in re.findall(r"\d+", cleaned)]
-    return tuple(nums) if nums else (0,)
+_PEP440_RE = re.compile(
+    r"""^\s*v?
+    (?:(?P<epoch>\d+)!)?
+    (?P<release>\d+(?:\.\d+)*)
+    (?:
+        [-._]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-._]?(?P<pre_n>\d+)?
+        | [-._]?(?P<post_l>post|rev|r)[-._]?(?P<post_n>\d+)?
+        | [-._]?(?P<dev_l>dev)[-._]?(?P<dev_n>\d+)?
+        | -(?P<go_pre>[A-Za-z][A-Za-z0-9.\-]*)
+    )?
+    (?:\+[A-Za-z0-9_.\-]+)?
+    \s*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_PRE_RANK = {
+    "a": 0,
+    "alpha": 0,
+    "b": 1,
+    "beta": 1,
+    "c": 2,
+    "pre": 2,
+    "preview": 2,
+    "rc": 2,
+}
+_SNAPSHOT_STALE_DAYS = 30
+
+
+def _parsed_version_key(ver: str) -> tuple[int, tuple[int, ...], int, int, str]:
+    """Return a stdlib-only sort key supporting PEP 440 (epoch, release, dev/pre/post, +local) and Go semver."""
+    cleaned = ver.strip()
+    m = _PEP440_RE.match(cleaned)
+    if not m:
+        nums = [int(p) for p in re.findall(r"\d+", cleaned.lstrip("vV"))]
+        rel = tuple(nums) if nums else (0,)
+        return (0, rel, 0, 0, "")
+
+    epoch = int(m.group("epoch") or 0)
+    raw_rel = [int(p) for p in m.group("release").split(".")]
+    while len(raw_rel) > 1 and raw_rel[-1] == 0:
+        raw_rel.pop()
+    rel = tuple(raw_rel)
+
+    if m.group("dev_l"):
+        return (epoch, rel, -2, int(m.group("dev_n") or 0), "")
+    if m.group("pre_l"):
+        rank = _PRE_RANK.get(m.group("pre_l").lower(), 2)
+        return (epoch, rel, -1, rank * 100000 + int(m.group("pre_n") or 0), "")
+    if m.group("go_pre"):
+        return (epoch, rel, -1, 0, m.group("go_pre").lower())
+    if m.group("post_l"):
+        return (epoch, rel, 1, int(m.group("post_n") or 0), "")
+    return (epoch, rel, 0, 0, "")
 
 
 def _is_version_affected(
@@ -151,25 +199,61 @@ def _is_version_affected(
             return True
         if not introduced and fixed is None:
             return False
-    v = _version_tuple(version)
-    intro = _version_tuple(introduced) if introduced else (0,)
+    v = _parsed_version_key(version)
+    intro = _parsed_version_key(introduced) if introduced else _parsed_version_key("0")
     if v < intro:
         return False
     if fixed is not None:
-        return v < _version_tuple(fixed)
+        return v < _parsed_version_key(fixed)
     return True
+
+
+def _snapshot_age_days(snapshot_path: Path) -> tuple[str | None, int | None]:
+    """Read optional `generated_at` ISO-8601 timestamp from an OSV snapshot envelope."""
+    try:
+        payload = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    gen = payload.get("generated_at")
+    if not isinstance(gen, str) or not gen.strip():
+        return None, None
+    try:
+        ts = datetime.fromisoformat(gen.replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        age = max(0, int((datetime.now(timezone.utc) - ts).total_seconds() // 86400))
+        return gen, age
+    except ValueError:
+        return gen, None
 
 
 def _parse_requirements_txt(path: Path, rel_path: str) -> list[Component]:
     comps: list[Component] = []
-    req_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:==|===)\s*([A-Za-z0-9_.\-+]+)")
+    exact_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:==|===)\s*([A-Za-z0-9_.\-+!]+)")
+    range_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:>=|~=|>)[\s]*([A-Za-z0-9_.\-+!]+)")
     for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
-        stripped = line.split("#", 1)[0].strip()
+        stripped = line.split("#", 1)[0].split(";", 1)[0].strip()
         if not stripped or stripped.startswith("-"):
             continue
-        m = req_re.match(stripped)
-        if m:
-            name, version = m.group(1), m.group(2)
+        m_exact = exact_re.match(stripped)
+        if m_exact:
+            name, version = m_exact.group(1), m_exact.group(2)
+            comps.append(
+                Component(
+                    ecosystem="PyPI",
+                    name=name,
+                    version=version,
+                    purl=make_purl("PyPI", name.lower(), version),
+                    manifest_path=rel_path,
+                    line=lineno,
+                )
+            )
+            continue
+        m_range = range_re.match(stripped)
+        if m_range:
+            name, version = m_range.group(1), m_range.group(2)
             comps.append(
                 Component(
                     ecosystem="PyPI",
@@ -686,11 +770,18 @@ class SCAEngine(SecurityEngine):
             and effective_db.exists()
             and len(advisories) > len(_BUILTIN_ADVISORIES)
         )
-        if using_bundled_snapshot:
+        if using_bundled_snapshot and effective_db is not None:
+            gen_at, age_days = _snapshot_age_days(effective_db)
+            fresh_tag = f", generated_at={gen_at}" if gen_at else ""
             notes.append(
-                f"Loaded {len(advisories)} advisory record(s) from the bundled offline OSV snapshot "
-                "(common PyPI/npm/Go/crates.io CVEs). For full ecosystem coverage, run `purpleguard osv-sync` or pass --osv-db <path>."
+                f"Loaded {len(advisories)} advisory record(s) from the bundled offline OSV snapshot"
+                f"{fresh_tag} (common PyPI/npm/Go/crates.io CVEs). For full ecosystem coverage, run `purpleguard osv-sync` or pass --osv-db <path>."
             )
+            if age_days is not None and age_days > _SNAPSHOT_STALE_DAYS:
+                notes.append(
+                    f"WARNING: Bundled offline OSV snapshot is {age_days} days old (generated_at={gen_at}). "
+                    "Run `purpleguard osv-sync` or refresh the snapshot for up-to-date CVE coverage."
+                )
         elif used_external_db:
             notes.append(
                 f"Loaded {len(advisories) - len(_BUILTIN_ADVISORIES)} offline OSV advisory record(s) from {effective_db}."
