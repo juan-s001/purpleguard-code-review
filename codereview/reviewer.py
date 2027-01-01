@@ -509,11 +509,11 @@ def validate_line_numbers(result: ReviewResult, files: list[CodeFile]) -> Review
     """Flag findings whose cited line is past end-of-file — the model hallucinated it."""
     counts = {f.path: f.line_count for f in files}
     # Also accept bare basenames / diff pseudo-paths.
-    by_base = {f.path.rsplit("/", 1)[-1]: f.line_count for f in files}
+    by_base = {f.path.replace("\\", "/").rsplit("/", 1)[-1]: f.line_count for f in files}
     for f in result.findings:
         if f.line is None or not f.file:
             continue
-        limit = counts.get(f.file) or by_base.get(f.file.rsplit("/", 1)[-1])
+        limit = counts.get(f.file) or by_base.get(f.file.replace("\\", "/").rsplit("/", 1)[-1])
         if limit is not None and (f.line > limit or f.line < 1):
             f.line = None
             f.explanation = (f.explanation + " [line unverified — cited line does not exist in the file]").strip()

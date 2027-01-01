@@ -646,8 +646,9 @@ def verify_findings(findings: list[Finding], files, max_loops: int = MAX_CONTEXT
     # Models often cite a bare basename ("app.py") for an input file
     # loaded as "src/app.py": resolve those too.
     for f in files:
-        by_path.setdefault(f.path.rsplit("/", 1)[-1], f.content)
-        line_counts.setdefault(f.path.rsplit("/", 1)[-1], f.line_count)
+        base = f.path.replace("\\", "/").rsplit("/", 1)[-1]
+        by_path.setdefault(base, f.content)
+        line_counts.setdefault(base, f.line_count)
     notes: list[str] = []
     kept: list[Finding] = []
     for f in findings:

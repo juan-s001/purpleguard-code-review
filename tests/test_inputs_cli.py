@@ -22,7 +22,7 @@ class TestInputs(unittest.TestCase):
                 with open(os.path.join(root, sub, name), "w") as fh:
                     fh.write(text)
             files = load_directory(root)
-        self.assertEqual([f.path.rsplit("/", 1)[-1] for f in files], ["a.py"])
+        self.assertEqual([os.path.basename(f.path) for f in files], ["a.py"])
 
     def test_load_missing_file_raises(self):
         with self.assertRaises(FileNotFoundError):

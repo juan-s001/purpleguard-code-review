@@ -217,7 +217,7 @@ class TestConfig(unittest.TestCase):
         yaml_text = ("strictness: strict\nsuppress:\n"
                      "  - rule: py.security.object-level-authz\n"
                      "    reason: test\n    expires: 2027-06-01\n")
-        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False, dir="/tmp") as fh:
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
             fh.write(yaml_text)
             path = fh.name
         try:
@@ -229,7 +229,7 @@ class TestConfig(unittest.TestCase):
 
     def test_suppression_requires_reason_and_expiry(self):
         yaml_text = ("suppress:\n  - rule: py.style.line-length\n    reason: ''\n    expires: 2027-06-01\n")
-        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False, dir="/tmp") as fh:
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
             fh.write(yaml_text)
             path = fh.name
         try:
@@ -241,7 +241,7 @@ class TestConfig(unittest.TestCase):
     def test_valid_suppression_and_layers(self):
         yaml_text = ("strictness: standard\nnits:\n  max: 3\nsuppress:\n"
                      "  - rule: py.style.line-length\n    reason: enforced by CI linter\n    expires: 2027-06-01\n")
-        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False, dir="/tmp") as fh:
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as fh:
             fh.write(yaml_text)
             path = fh.name
         try:
@@ -352,7 +352,7 @@ class TestSignals(unittest.TestCase):
                     "message": "line too long", "severity": "error"},
                    {"rule_id": "E501", "filename": "a.py", "line": 3,
                     "message": "line too long", "severity": "error"}]
-        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, dir="/tmp") as fh:
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as fh:
             json.dump(payload, fh)
             path = fh.name
         try:

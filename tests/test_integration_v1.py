@@ -298,11 +298,12 @@ class TestCiWrapper(unittest.TestCase):
                 with open(report_path, "w") as fh:
                     fh.write(fake_report)
                 fake = os.path.join(bindir, "python3")
-                with open(fake, "w") as fh:
+                exe_posix = sys.executable.replace("\\", "/")
+                with open(fake, "w", encoding="utf-8", newline="\n") as fh:
                     fh.write("#!/bin/sh\n")
-                    fh.write("for a in \"$@\"; do if [ \"$a\" = review ]; then "
-                             "cat \"$FAKE_REPORT\"; exit 10; fi; done\n")
-                    fh.write(f"exec {sys.executable} \"$@\"\n")
+                    fh.write('for a in "$@"; do if [ "$a" = review ]; then '
+                             'cat "$FAKE_REPORT"; exit 10; fi; done\n')
+                    fh.write(f'exec "{exe_posix}" "$@"\n')
                 os.chmod(fake, 0o755)
                 env["PATH"] = bindir + os.pathsep + env["PATH"]
                 env["FAKE_REPORT"] = report_path

@@ -32,7 +32,13 @@ def _confidence_bucket(score: float) -> str:
 def _safe_rel_path(raw_path: str) -> Path:
     """Normalize a CodeFile path into a safe relative path for temp staging."""
     p = Path(raw_path)
-    parts = [part for part in p.parts if part not in ("/", "\\", "..", ".", "")]
+    parts = [
+        part
+        for part in p.parts
+        if part not in (p.anchor, p.drive, "/", "\\", "..", ".", "")
+        and not (len(part) == 2 and part[1] == ":" and part[0].isalpha())
+        and not (len(part) == 3 and part[1] == ":" and part[2] in ("/", "\\") and part[0].isalpha())
+    ]
     return Path(*parts) if parts else Path("input.txt")
 
 
