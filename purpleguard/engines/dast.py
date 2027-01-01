@@ -601,34 +601,47 @@ class DASTEngine(SecurityEngine):
                         )
 
             # Safe, non-destructive boolean differential SQLi probe (1 vs 1 AND 1=1 vs 1 AND 1=2)
+            # Uses digit/timestamp-normalized signatures plus a 2nd confirmation round so noisy routes do not flake.
             if not error_sqli_found and route.path != "/":
+                def _bool_sig(r: _HTTPResp) -> tuple[int, str]:
+                    norm = re.sub(r"\d+", "<N>", r.body)
+                    return (r.status, norm)
+
                 base_num_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1'})}")
                 true_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=1'})}")
                 false_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=2'})}")
                 if base_num_resp is not None and true_resp is not None and false_resp is not None:
-                    base_sig = (base_num_resp.status, len(base_num_resp.body))
-                    true_sig = (true_resp.status, len(true_resp.body))
-                    false_sig = (false_resp.status, len(false_resp.body))
+                    base_sig = _bool_sig(base_num_resp)
+                    true_sig = _bool_sig(true_resp)
+                    false_sig = _bool_sig(false_resp)
                     if base_sig == true_sig and true_sig != false_sig:
-                        findings.append(
-                            _make_dast_finding(
-                                rule_id="dast.cwe-089.sql-boolean-probe",
-                                title=f"Boolean-based SQL Injection differential on {route.path} ({param_name})",
-                                cwe="CWE-89",
-                                severity=Severity.HIGH,
-                                confidence=0.86,
-                                endpoint=f"GET {route.path}",
-                                parameter=param_name,
-                                source_path=route.source_file,
-                                summary=(
-                                    f"Parameter '{param_name}' returned baseline-matching response for '1 AND 1=1' "
-                                    f"(HTTP {true_sig[0]}, {true_sig[1]}B) but diverged for '1 AND 1=2' "
-                                    f"(HTTP {false_sig[0]}, {false_sig[1]}B)."
-                                ),
-                                snippet=f"GET {route.path}?{param_name}=1+AND+1=1 ({true_sig[0]}/{true_sig[1]}B) vs 1+AND+1=2 ({false_sig[0]}/{false_sig[1]}B)",
-                                remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
+                        true_resp2 = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=1'})}")
+                        false_resp2 = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=2'})}")
+                        if (
+                            true_resp2 is not None
+                            and false_resp2 is not None
+                            and _bool_sig(true_resp2) == true_sig
+                            and _bool_sig(false_resp2) == false_sig
+                        ):
+                            findings.append(
+                                _make_dast_finding(
+                                    rule_id="dast.cwe-089.sql-boolean-probe",
+                                    title=f"Boolean-based SQL Injection differential on {route.path} ({param_name})",
+                                    cwe="CWE-89",
+                                    severity=Severity.HIGH,
+                                    confidence=0.88,
+                                    endpoint=f"GET {route.path}",
+                                    parameter=param_name,
+                                    source_path=route.source_file,
+                                    summary=(
+                                        f"Parameter '{param_name}' consistently returned baseline-matching response for '1 AND 1=1' "
+                                        f"(HTTP {true_resp.status}, {len(true_resp.body)}B) and diverged for '1 AND 1=2' "
+                                        f"(HTTP {false_resp.status}, {len(false_resp.body)}B) across two rounds."
+                                    ),
+                                    snippet=f"GET {route.path}?{param_name}=1+AND+1=1 ({true_resp.status}/{len(true_resp.body)}B) vs 1+AND+1=2 ({false_resp.status}/{len(false_resp.body)}B)",
+                                    remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
+                                )
                             )
-                        )
 
         notes.append(
             f"DAST completed {client.requests_sent}/{client.max_requests} non-destructive probe(s) against {base_url}."

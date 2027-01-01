@@ -4,6 +4,11 @@ All notable changes. Versions follow semver for the unified `purpleguard`
 distribution (`purpleguard/` + `codereview/`); language packs are versioned
 independently (see `languages/<pack>/CHANGELOG.md`).
 
+## 1.3.2 — 2027-01-01 — Stabilize Boolean SQLi Probe Against Noisy Routes
+
+- **Fixed flaky boolean SQLi false positive on noisy routes:** Replaced single-shot `(status, len(body))` comparison in `purpleguard/engines/dast.py` with digit/timestamp-normalized body signatures plus a 2nd confirmation round (triggered only when the 1st round diverges, so clean routes incur zero extra requests).
+- **Regression test:** Added `test_noisy_route_produces_zero_boolean_sqli_fps` in `tests/test_dast_boolean_sqli.py` covering varying timestamps and the adversarial `42/87/9` digit-length sequence.
+
 ## 1.3.1 — 2027-01-01 — CLI `--help` Fix, DAST Query Params & Escaping Proof, Honest README Headline
 
 - **Fixed `purpleguard --help` crash:** Escaped `100% offline` → `100%% offline` in `osv-sync` help text (`purpleguard/cli.py`); added regression test in `tests/test_exit_codes.py`.

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "purpleguard"
-version = "1.3.1"
+version = "1.3.2"
 description = "Local-first deterministic AppSec (7 engines: SAST, Secrets, IaC, SCA, DAST, IAST, Pentest) + model-agnostic code review."
 readme = "README.md"
 license = {text = "MIT"}

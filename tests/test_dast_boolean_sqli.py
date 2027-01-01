@@ -71,6 +71,25 @@ def _serve(handler_cls: type[BaseHTTPRequestHandler]) -> tuple[ThreadingHTTPServ
     return srv, f"http://{host}:{port}"
 
 
+class _NoisyHandler(BaseHTTPRequestHandler):
+    # Forces the exact digit-length coincidence (42, 87, 9) that flaked single-shot len() comparison.
+    _seq = ["42", "87", "9", "103", "5", "77", "8", "1234", "1", "99"]
+    _idx = 0
+
+    def do_GET(self) -> None:
+        val = type(self)._seq[type(self)._idx % len(type(self)._seq)]
+        type(self)._idx += 1
+        body = f"<html><body>ts=2027-01-01T00:00:{val}Z rand={val}</body></html>".encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        return
+
+
 class TestDASTBooleanSQLi(unittest.TestCase):
     def test_detects_boolean_differential_sqli(self) -> None:
         srv, url = _serve(_BoolSQLiHandler)
@@ -95,6 +114,21 @@ class TestDASTBooleanSQLi(unittest.TestCase):
                 res = DASTEngine().run(ScanContext(target=Path(tmp), files=[app], dast_target_url=url))
                 hits = [f for f in res.findings if f.rule_id == "dast.cwe-089.sql-boolean-probe"]
                 self.assertEqual(hits, [])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_noisy_route_produces_zero_boolean_sqli_fps(self) -> None:
+        _NoisyHandler._idx = 0
+        srv, url = _serve(_NoisyHandler)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                app = Path(tmp) / "app.py"
+                app.write_text(_ROUTE_SRC, encoding="utf-8")
+                for _ in range(10):
+                    res = DASTEngine().run(ScanContext(target=Path(tmp), files=[app], dast_target_url=url))
+                    hits = [f for f in res.findings if f.rule_id == "dast.cwe-089.sql-boolean-probe"]
+                    self.assertEqual(hits, [], res.findings)
         finally:
             srv.shutdown()
             srv.server_close()

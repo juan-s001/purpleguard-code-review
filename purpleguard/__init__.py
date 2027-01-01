@@ -1,3 +1,3 @@
 """PurpleGuard: Local-first unified application security CLI."""
 
-__version__ = "1.3.1"
+__version__ = "1.3.2"
