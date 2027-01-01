@@ -112,6 +112,13 @@ class DiscoveredRoute:
     query_param: str | None = None
 
 
+_PY_QPARAM_RE = re.compile(
+    r"""(?:request\.(?:args|GET|query_params)(?:\.get\s*\(\s*|\[\s*)|Query\s*\([^)]*alias\s*=\s*)["']([A-Za-z_][A-Za-z0-9_\-]*)["']"""
+)
+_JS_QPARAM_RE = re.compile(r"""req\.query\.([A-Za-z_][A-Za-z0-9_]*)""")
+_GO_QPARAM_RE = re.compile(r"""Query\(\)\.Get\(\s*["']([A-Za-z_][A-Za-z0-9_\-]*)["']""")
+
+
 def discover_api_routes(target: Path, files: list[Path]) -> list[DiscoveredRoute]:
     """Discover API endpoints from source code and OpenAPI/Swagger JSON files."""
     root = target.resolve()
@@ -133,17 +140,41 @@ def discover_api_routes(target: Path, files: list[Path]) -> list[DiscoveredRoute
             for m in _PY_ROUTE_RE.finditer(text):
                 route = m.group(1)
                 if "<" not in route and "{" not in route:
-                    routes.setdefault(route, DiscoveredRoute(path=route, source_file=rel))
+                    window = text[m.end() : m.end() + 400]
+                    next_route = _PY_ROUTE_RE.search(window)
+                    if next_route:
+                        window = window[: next_route.start()]
+                    qp_m = _PY_QPARAM_RE.search(window)
+                    routes.setdefault(
+                        route,
+                        DiscoveredRoute(path=route, source_file=rel, query_param=qp_m.group(1) if qp_m else None),
+                    )
         elif suffix in (".js", ".ts", ".jsx", ".tsx"):
             for m in _JS_ROUTE_RE.finditer(text):
                 route = m.group(1)
                 if ":" not in route:
-                    routes.setdefault(route, DiscoveredRoute(path=route, source_file=rel))
+                    window = text[m.end() : m.end() + 400]
+                    next_route = _JS_ROUTE_RE.search(window)
+                    if next_route:
+                        window = window[: next_route.start()]
+                    qp_m = _JS_QPARAM_RE.search(window)
+                    routes.setdefault(
+                        route,
+                        DiscoveredRoute(path=route, source_file=rel, query_param=qp_m.group(1) if qp_m else None),
+                    )
         elif suffix == ".go":
             for m in _GO_ROUTE_RE.finditer(text):
                 route = m.group(1)
                 if "{" not in route and ":" not in route:
-                    routes.setdefault(route, DiscoveredRoute(path=route, source_file=rel))
+                    window = text[m.end() : m.end() + 400]
+                    next_route = _GO_ROUTE_RE.search(window)
+                    if next_route:
+                        window = window[: next_route.start()]
+                    qp_m = _GO_QPARAM_RE.search(window)
+                    routes.setdefault(
+                        route,
+                        DiscoveredRoute(path=route, source_file=rel, query_param=qp_m.group(1) if qp_m else None),
+                    )
         elif suffix == ".json" and any(k in file_path.name.lower() for k in ("openapi", "swagger")):
             try:
                 spec = json.loads(text)
@@ -518,23 +549,27 @@ class DASTEngine(SecurityEngine):
                     )
                 )
 
-            # Benign canary reflection in HTML response (reflected XSS indicator)
+            # Benign canary reflection in HTML response (verify angle-bracket escaping before flagging HIGH)
             ctype = resp.headers.get("content-type", "").lower()
             if "text/html" in ctype and run_canary in resp.body:
-                findings.append(
-                    _make_dast_finding(
-                        rule_id="dast.reflected-input-html",
-                        title="Unescaped query parameter reflected in HTML response",
-                        cwe="CWE-79",
-                        severity=Severity.HIGH,
-                        confidence=0.85,
-                        endpoint=f"GET {route.path}",
-                        parameter=param_name,
-                        source_path=route.source_file,
-                        summary=f"Benign per-run canary value in parameter '{param_name}' was reflected verbatim in text/html response.",
-                        remediation="Contextually HTML-escape all user-controlled values and enforce a strict CSP.",
+                xss_probe = f"<{run_canary}>"
+                xss_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: xss_probe})}")
+                if xss_resp is not None and xss_probe in xss_resp.body:
+                    findings.append(
+                        _make_dast_finding(
+                            rule_id="dast.reflected-input-html",
+                            title="Unescaped query parameter reflected in HTML response",
+                            cwe="CWE-79",
+                            severity=Severity.HIGH,
+                            confidence=0.90,
+                            endpoint=f"GET {route.path}",
+                            parameter=param_name,
+                            source_path=route.source_file,
+                            summary=f"Benign probe '{xss_probe}' in parameter '{param_name}' was reflected unescaped in text/html response.",
+                            snippet=f"GET {route.path}?{urlencode({param_name: xss_probe})} -> reflected verbatim",
+                            remediation="Contextually HTML-escape all user-controlled values and enforce a strict CSP.",
+                        )
                     )
-                )
 
             # Safe, non-destructive error-based SQLi probe (single-quote syntax canary; read-only GET)
             error_sqli_found = False

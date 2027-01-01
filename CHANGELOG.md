@@ -4,6 +4,13 @@ All notable changes. Versions follow semver for the unified `purpleguard`
 distribution (`purpleguard/` + `codereview/`); language packs are versioned
 independently (see `languages/<pack>/CHANGELOG.md`).
 
+## 1.3.1 — 2027-01-01 — CLI `--help` Fix, DAST Query Params & Escaping Proof, Honest README Headline
+
+- **Fixed `purpleguard --help` crash:** Escaped `100% offline` → `100%% offline` in `osv-sync` help text (`purpleguard/cli.py`); added regression test in `tests/test_exit_codes.py`.
+- **DAST real query parameter discovery:** `discover_api_routes()` now extracts real query parameter names from Python (`request.args`/`GET`/`query_params`/`Query`), JS/TS (`req.query.*`), and Go (`Query().Get(...)`) route handlers instead of always probing `q`.
+- **DAST escaping verification:** `dast.reflected-input-html` (`HIGH`) now sends a follow-up benign `<canary>` probe and only fires when angle brackets are reflected unescaped (zero false `HIGH`s on HTML-escaped output).
+- **README Juliet headline:** Switched the headline row to the verified live CI numbers (`0.625` recall / `0.062` FPR / `0.909` precision / `0.741` F1), explicitly listing weak CWEs (`CWE-121` `0.160`, `CWE-122` `0.060`) and moving the earlier local `0.760` run to historical context.
+
 ## 1.3.0 — 2026-12-31 — `--exclude-tests`, Inter-Procedural C/C++ Format Summaries & Cross-Platform CI
 
 - **First-run noise reduction (`--exclude-tests`):** Added `--exclude-tests` to `purpleguard scan` (skips `tests/`, `test/`, `__tests__/`, `spec/`, `test_*`, `*_test.*`). Measured on `psf/requests`: **262 → 18 findings (-93.1%)** (see `benchmarks/python/FP_STUDY.md`).

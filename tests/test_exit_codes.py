@@ -37,6 +37,17 @@ class TestExitCodes(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), f"purpleguard {__version__}")
 
+    def test_help_flag_exits_0(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "-m", "purpleguard", "--help"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("osv-sync", proc.stdout)
+
     def test_clean_scan_exits_0_and_vuln_fixture_exits_1(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             clean = Path(tmp) / "clean.py"

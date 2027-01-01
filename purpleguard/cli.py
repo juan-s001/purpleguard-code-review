@@ -220,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
     # purpleguard osv-sync
     osv_p = sub.add_parser(
         "osv-sync",
-        help="Download official OSV.dev bulk advisories into a local offline cache (explicit opt-in; scan stays 100% offline).",
+        help="Download official OSV.dev bulk advisories into a local offline cache (explicit opt-in; scan stays 100%% offline).",
     )
     osv_p.add_argument(
         "--ecosystems",

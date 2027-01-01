@@ -59,12 +59,13 @@ Full specifications: [docs/purpleguard/DESIGN.md](docs/purpleguard/DESIGN.md) ·
 
 PurpleGuard publishes **both** real upstream NIST SARD Juliet C/C++ 1.3 results ([benchmarks/cpp/UPSTREAM_JULIET_RESULTS.md](benchmarks/cpp/UPSTREAM_JULIET_RESULTS.md)) and its built-in synthetic regression suite ([benchmarks/cpp/RESULTS.md](benchmarks/cpp/RESULTS.md)):
 
-| Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Speed |
-|---|---:|---:|---:|---:|---:|---:|
-| **Upstream NIST Juliet C/C++ 1.3** (400 real single-file pairs across 8 CWEs) | 400 (800) | **0.760** | **0.115** | **0.869** | **0.811** | ~620–660 files/sec |
-| ↳ *Upstream `CWE-190` / `CWE-415` / `CWE-416`* | 150 (300) | **1.000** | **0.013** | **0.987** | **0.993** | ~1.2 ms/file |
-| ↳ *Upstream `CWE-122` / `CWE-121` / `CWE-134` / `CWE-404` / `CWE-401`* | 250 (500) | **0.616** | **0.176** | **0.778** | **0.688** | ~1.2 ms/file |
-| **Built-In Synthetic Regression Suite** (templates + 12 CVE-inspired patterns) | 220 (440) | **1.000** | **0.000** | **1.000** | **1.000** | ~2,000 files/sec |
+| Suite | Pairs (Files) | Recall (TPR) | FPR (Patched) | Precision | F1 | Status |
+|---|---:|---:|---:|---:|---:|---|
+| **Upstream NIST Juliet C/C++ 1.3 (live CI `juliet-ci`)** | 400 (800) | **0.625** | **0.062** | **0.909** | **0.741** | Verified in CI |
+| ↳ *Strong group: `CWE-134` (0.940) / `CWE-415` (1.000) / `CWE-416` (1.000) / `CWE-401` (0.840, 0.000 FPR)* | 200 (400) | — | — | — | — | Per-CWE floors |
+| ↳ *Weak group: `CWE-404` (0.520) / `CWE-190` (0.480) / `CWE-121` (0.160) / `CWE-122` (0.060)* | 200 (400) | — | — | — | — | Per-CWE floors |
+| *Earlier local Juliet sample (non-CI)* | 400 (800) | 0.760 | 0.115 | 0.869 | 0.811 | Historical |
+| **Built-In Synthetic Regression Suite** (templates + 12 CVE-inspired patterns) | 220 (440) | **1.000** | **0.000** | **1.000** | **1.000** | Regression only |
 
 ```bash
 # Built-in synthetic regression suite
