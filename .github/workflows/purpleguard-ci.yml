@@ -141,3 +141,21 @@ jobs:
         with:
           name: juliet-results
           path: juliet-results.json
+
+  cross-platform-tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unittest suite
+        run: python -m unittest discover -s tests -q

@@ -70,6 +70,7 @@ def run_scan(
     git_max_commits: int | None = None,
     import_sarif_paths: list[Path] | None = None,
     env: dict[str, str] | None = None,
+    exclude_tests: bool = False,
 ) -> ScanReport:
     """Orchestrate selected engines, normalize, correlate, apply config, and rank findings."""
     engine_map = get_engine_map()
@@ -86,7 +87,18 @@ def run_scan(
         chosen = [e for e in chosen if e not in excluded]
 
     cfg = load_config(target, config_path=config_path)
-    files = discover_diff_files(target, diff_base) if diff_base else discover_files(target)
+    if diff_base:
+        files = discover_diff_files(target, diff_base)
+        if exclude_tests:
+            from purpleguard.discovery import is_test_path
+
+            root_res = target.resolve()
+            files = [
+                f for f in files
+                if not is_test_path(f.resolve().relative_to(root_res).as_posix())
+            ]
+    else:
+        files = discover_files(target, exclude_tests=exclude_tests)
     context = ScanContext(
         target=target,
         files=files,

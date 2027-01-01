@@ -17,15 +17,15 @@ PYTHONPATH=. python3 benchmarks/python/eval_python_fp.py \
 
 ## Summary Results
 
-| Repo | Scan Time | Total Findings | Critical | High | Medium | Low | Info | Top Rules |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `pallets/click` | 3.47s | **21** | 2 | 0 | 0 | 6 | 13 | `cwe-617` (13), `cwe-703` (6), `cwe-502` (2) |
-| `pallets/itsdangerous` | 0.37s | **3** | 0 | 1 | 1 | 1 | 0 | `secrets.generic-assignment` (1), `cwe-327` (1), `cwe-703` (1) |
-| `psf/requests` | 3.25s | **262** | 11 | 120 | 0 | 115 | 16 | `cwe-918` (118), `cwe-400` (115), `cwe-617` (16), `cwe-502` (7), `secrets.private-key` (4), `secrets.generic-assignment` (2) |
+| Repo | Scan Time | Default Findings | With `--exclude-tests` | Noise Reduction | Critical | High | Medium | Low | Info | Top Rules (Default) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `pallets/click` | 3.47s | **21** | **19** | -9.5% | 2 | 0 | 0 | 6 | 13 | `cwe-617` (13), `cwe-703` (6), `cwe-502` (2) |
+| `pallets/itsdangerous` | 0.37s | **3** | **3** | 0% | 0 | 1 | 1 | 1 | 0 | `secrets.generic-assignment` (1), `cwe-327` (1), `cwe-703` (1) |
+| `psf/requests` | 3.25s | **262** | **18** | **-93.1%** | 11 | 120 | 0 | 115 | 16 | `cwe-918` (118), `cwe-400` (115), `cwe-617` (16), `cwe-502` (7), `secrets.private-key` (4), `secrets.generic-assignment` (2) |
 
 ## Key Findings & Honest Signal Assessment
 
-1. **Test directories dominate raw findings:** On `psf/requests`, the majority of Critical/High alerts are in `tests/` (`tests/certs/**` private test keys, `tests/test_requests.py` `pickle` round-trip tests, `tests/test_lowlevel.py` dynamic localhost URLs). **Product takeaway:** PurpleGuard should add an explicit `--exclude-tests` / test-severity-downgrade option so first-run signal-to-noise on real repos is dramatically higher.
+1. **`--exclude-tests` cuts real-repo noise dramatically:** Added in `v1.3.0` (`purpleguard scan . --exclude-tests`). On `psf/requests`, findings drop from **262 → 18 (-93.1%)** by skipping `tests/certs/**` private test keys, `tests/test_requests.py` `pickle` round-trip tests, and `tests/test_lowlevel.py` dynamic localhost URLs.
 2. **Low-noise on library code (`click`, `itsdangerous`):** `pallets/itsdangerous` produced only **3 findings** in `0.37s` (0 Critical, 1 High); `pallets/click` produced only **2 Critical** findings in `3.47s` (rest are LOW/INFO hygiene rules `cwe-617` and `cwe-703`).
 3. **Top real FP/noise drivers to address in future releases:**
    - `sast.cwe-918.ssrf` on HTTP client test suites and internal helper wrappers passing non-request URLs.

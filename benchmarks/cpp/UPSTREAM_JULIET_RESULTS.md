@@ -11,9 +11,9 @@
 | Suite | Pairs | TP | FN | FP | TN | Recall (TPR) | FPR (Patched) | Precision | F1 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **Upstream NIST Juliet C/C++ 1.3 (earlier local run)** | 400 | 304 | 96 | 46 | 354 | **0.760** | **0.115** | **0.869** | **0.811** |
-| **Upstream NIST Juliet C/C++ 1.3 (live CI `juliet-ci`)** | 400 | 223 | 177 | 18 | 382 | **0.557** | **0.045** | **0.925** | **0.696** |
+| **Upstream NIST Juliet C/C++ 1.3 (live CI `juliet-ci`)** | 400 | 250 | 150 | 25 | 375 | **0.625** | **0.062** | **0.909** | **0.741** |
 
-> **Honesty Note on CI Reproduction:** The `juliet-ci` job in `.github/workflows/purpleguard-ci.yml` reproduces 400 pairs live from `arichardson/juliet-test-suite-c` and enforces per-CWE non-regression floors via `benchmarks/cpp/check_juliet_floors.py`. In `v1.2.0`, adding pointer-alias tracking for `realloc` (`data = tmpData; free(data);`) eliminated **all 7/7 `CWE-401` false positives** (`0.140 → 0.000` FPR, `0.849 → 0.913` F1), lifting overall precision to **`0.925`** and overall FPR down to **`0.045`**. Treat the **live CI row** as the canonical reproducible baseline.
+> **Honesty Note on CI Reproduction:** The `juliet-ci` job in `.github/workflows/purpleguard-ci.yml` reproduces 400 pairs live from `arichardson/juliet-test-suite-c` and enforces per-CWE non-regression floors via `benchmarks/cpp/check_juliet_floors.py`. Across `v1.2.0` → `v1.3.0`: `realloc` pointer-alias tracking eliminated **7/7 `CWE-401` FPs** (`0.140 → 0.000` FPR, `0.913` F1), and expanding format sinks (`SNPRINTF`/`vsnprintf`/wide-char) plus inter-procedural constant-string parameter summaries lifted **`CWE-134` recall `0.400 → 0.940`** (**`0.500 → 0.825` F1**), lifting overall F1 **`0.688 → 0.741`**. Treat the **live CI row** as the canonical reproducible baseline.
 
 ## Breakdown by CWE
 

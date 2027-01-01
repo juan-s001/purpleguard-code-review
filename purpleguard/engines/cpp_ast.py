@@ -86,8 +86,18 @@ _FORMAT_SINK_ARG_INDEX: dict[str, int] = {
     "syslog": 1,
     "sprintf": 1,
     "snprintf": 2,
+    "SNPRINTF": 2,
+    "_snprintf": 2,
+    "vsnprintf": 2,
+    "_vsnprintf": 2,
     "vprintf": 0,
     "vfprintf": 1,
+    "wprintf": 0,
+    "fwprintf": 1,
+    "swprintf": 2,
+    "vwprintf": 0,
+    "vfwprintf": 1,
+    "vswprintf": 2,
 }
 _SCANF_FMT_ARG_INDEX: dict[str, int] = {
     "scanf": 0,
@@ -770,12 +780,14 @@ class _CppAnalyzer:
         macros: dict[str, int],
         free_helpers: dict[str, set[int]] | None = None,
         str_macros: set[str] | None = None,
+        const_str_params: dict[str, set[str]] | None = None,
     ) -> None:
         self.rel_path = rel_path
         self.source_lines = source_lines
         self.macros = macros
         self.free_helpers = free_helpers or {}
         self.str_macros = str_macros or set()
+        self.const_str_params = const_str_params or {}
         self.findings: list[Finding] = []
         self._seen_keys: set[tuple[str, int]] = set()
 
@@ -1758,7 +1770,7 @@ class _CppAnalyzer:
 
     # --- Analyzer 5: AST-Accurate Format String, Unsafe API & Unchecked scanf ---
     def _analyze_unsafe_apis_and_format(self, fn: CppFunction) -> None:
-        const_str_vars: set[str] = set()
+        const_str_vars: set[str] = set(self.const_str_params.get(fn.name, set()))
         tainted_str_vars: set[str] = set()
         _INPUT_FUNCS = {"recv", "read", "fgets", "fgetws", "scanf", "fscanf", "sscanf", "getenv", "gets"}
 
@@ -1888,8 +1900,75 @@ def _flatten_all(stmts: list[Any]) -> list[Any]:
     return out
 
 
+def _discover_const_str_params(
+    functions: list[CppFunction],
+    str_macros: set[str],
+) -> dict[str, set[str]]:
+    """Return {func_name: {param_names}} where every in-file call passes a constant string."""
+    _INPUT_FUNCS = {"recv", "read", "fgets", "fgetws", "scanf", "fscanf", "sscanf", "getenv", "gets"}
+    fn_by_name: dict[str, CppFunction] = {fn.name: fn for fn in functions}
+    # call_site_const[fn_name][param_idx] = list of bool (is definitely constant string)
+    call_site_const: dict[str, dict[int, list[bool]]] = {}
+
+    for fn in functions:
+        const_vars: set[str] = set()
+        tainted_vars: set[str] = set()
+        for st in _flatten_all(fn.body):
+            if not isinstance(st, (SimpleStmt, ReturnStmt)):
+                continue
+            if isinstance(st, SimpleStmt):
+                lhs, rhs = _assigned_lhs(st)
+                if lhs and rhs:
+                    if all(t.kind == "STR" for t in rhs):
+                        const_vars.add(lhs)
+                    elif {c[0] for c in _extract_calls(rhs)} & _INPUT_FUNCS:
+                        tainted_vars.add(lhs)
+                        const_vars.discard(lhs)
+            for fname, args, _ in _extract_calls(st.tokens):
+                if fname in ("strcpy", "strncpy", "wcscpy", "wcsncpy") and len(args) >= 2:
+                    if len(args[0]) == 1 and args[0][0].kind == "IDENT":
+                        dst = args[0][0].value
+                        if all(t.kind == "STR" for t in args[1]) and dst not in tainted_vars:
+                            const_vars.add(dst)
+                        else:
+                            const_vars.discard(dst)
+                if fname in _INPUT_FUNCS:
+                    for arg in args:
+                        for t in arg:
+                            if t.kind == "IDENT":
+                                tainted_vars.add(t.value)
+                                const_vars.discard(t.value)
+                if fname in fn_by_name:
+                    per_idx = call_site_const.setdefault(fname, {})
+                    for i, arg in enumerate(args):
+                        if not arg:
+                            continue
+                        is_lit = all(
+                            t.kind == "STR" or (t.kind == "IDENT" and t.value in str_macros)
+                            for t in arg
+                        )
+                        is_cvar = (
+                            len(arg) == 1
+                            and arg[0].kind == "IDENT"
+                            and arg[0].value in const_vars
+                            and arg[0].value not in tainted_vars
+                        )
+                        per_idx.setdefault(i, []).append(is_lit or is_cvar)
+
+    result: dict[str, set[str]] = {}
+    for fname, per_idx in call_site_const.items():
+        fn = fn_by_name[fname]
+        safe_params: set[str] = set()
+        for i, flags in per_idx.items():
+            if flags and all(flags) and i < len(fn.params):
+                safe_params.add(fn.params[i][1])
+        if safe_params:
+            result[fname] = safe_params
+    return result
+
+
 def scan_cpp_ast_file(file_path: Path, rel_path: str) -> tuple[list[Finding], str | None]:
-    """Parse and analyze a C/C++ source or header file using the C/C++ AST engine."""
+    """Parse and analyze a C/C++ source or header file using the C/C++ heuristic analyzer."""
     if file_path.suffix.lower() not in CPP_EXTENSIONS:
         return [], None
     try:
@@ -1902,6 +1981,7 @@ def scan_cpp_ast_file(file_path: Path, rel_path: str) -> tuple[list[Finding], st
     tokens = tokenize_cpp(source)
     functions = extract_functions(tokens)
     free_helpers = _discover_free_helpers(functions)
+    const_str_params = _discover_const_str_params(functions, str_macros)
 
     analyzer = _CppAnalyzer(
         rel_path=rel_path,
@@ -1909,6 +1989,7 @@ def scan_cpp_ast_file(file_path: Path, rel_path: str) -> tuple[list[Finding], st
         macros=macros,
         free_helpers=free_helpers,
         str_macros=str_macros,
+        const_str_params=const_str_params,
     )
     for fn in functions:
         analyzer.analyze_function(fn)

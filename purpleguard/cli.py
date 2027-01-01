@@ -146,6 +146,12 @@ def build_parser() -> argparse.ArgumentParser:
     scan_p.add_argument("--pentest-scope", type=Path, default=None, help="Signed pentest scope JSON file.")
     scan_p.add_argument("--pentest-key", type=str, default=None, help="Hex verification key for pentest scope.")
     scan_p.add_argument("--pentest-ledger", type=Path, default=None, help="Manual pentest findings ledger JSON.")
+    scan_p.add_argument(
+        "--exclude-tests",
+        action="store_true",
+        default=False,
+        help="Skip common test directories (tests/, test/, spec/) and test_* files to reduce first-run noise.",
+    )
 
     # purpleguard baseline create
     base_p = sub.add_parser("baseline", help="Manage unified baselines.")
@@ -500,6 +506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 scan_git_history=args.git_history,
                 git_max_commits=args.git_max_commits,
                 import_sarif_paths=args.import_sarif,
+                exclude_tests=args.exclude_tests,
             )
         except GuardrailViolation as exc:
             print(f"Guardrail violation: {exc}", file=sys.stderr)

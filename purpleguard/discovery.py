@@ -71,7 +71,22 @@ def _is_ignored(rel_path: str, patterns: list[str]) -> bool:
     return False
 
 
-def discover_files(target: Path) -> list[Path]:
+_TEST_DIR_NAMES = {"tests", "test", "__tests__", "spec", "specs"}
+
+
+def is_test_path(rel_posix: str) -> bool:
+    """Return True if a relative POSIX path looks like a test file or test fixture."""
+    parts = [p.lower() for p in rel_posix.split("/")]
+    if any(p in _TEST_DIR_NAMES for p in parts[:-1]):
+        return True
+    name = parts[-1]
+    return (
+        name.startswith("test_")
+        or name.endswith(("_test.py", ".test.js", ".test.ts", ".spec.js", ".spec.ts", "_test.go"))
+    )
+
+
+def discover_files(target: Path, *, exclude_tests: bool = False) -> list[Path]:
     """Return a sorted list of text source/config files under target."""
     resolved = target.resolve()
     if resolved.is_file():
@@ -89,6 +104,8 @@ def discover_files(target: Path) -> list[Path]:
         if path.suffix.lower() in _BINARY_EXTENSIONS:
             continue
         rel_posix = path.relative_to(resolved).as_posix()
+        if exclude_tests and is_test_path(rel_posix):
+            continue
         if _is_ignored(rel_posix, patterns):
             continue
         discovered.append(path)

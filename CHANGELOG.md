@@ -4,6 +4,12 @@ All notable changes. Versions follow semver for the unified `purpleguard`
 distribution (`purpleguard/` + `codereview/`); language packs are versioned
 independently (see `languages/<pack>/CHANGELOG.md`).
 
+## 1.3.0 — 2026-12-31 — `--exclude-tests`, Inter-Procedural C/C++ Format Summaries & Cross-Platform CI
+
+- **First-run noise reduction (`--exclude-tests`):** Added `--exclude-tests` to `purpleguard scan` (skips `tests/`, `test/`, `__tests__/`, `spec/`, `test_*`, `*_test.*`). Measured on `psf/requests`: **262 → 18 findings (-93.1%)** (see `benchmarks/python/FP_STUDY.md`).
+- **Upstream NIST Juliet 1.3 leap (`+0.045` F1, `+27` TPs):** Expanded format sinks (`SNPRINTF`, `_snprintf`, `vsnprintf`, `_vsnprintf`, wide-char `*wprintf`) and added per-file inter-procedural `_discover_const_str_params()` summary pass in `cpp_ast.py`. **`CWE-134` recall `0.400 → 0.940`** (**`0.500 → 0.825` F1**); overall live CI **`0.625` recall / `0.909` precision / `0.062` FPR / `0.741` F1** (tightened floors locked in `check_juliet_floors.py`).
+- **Cross-platform CI:** Added `macos-latest` and `windows-latest` unittest matrix job to `.github/workflows/purpleguard-ci.yml`.
+
 ## 1.2.0 — 2026-12-31 — Offline SCA Upgrade, Live Juliet CI, DAST/Correlation Hardening & Onboarding
 
 - **SCA v1.2 (100% offline):** Stdlib PEP 440 + Go semver comparator, ranged/marker `requirements.txt` parsing, snapshot `generated_at` freshness metadata with >30-day staleness warnings, and automated weekly PR refresh workflow (`.github/workflows/osv-snapshot.yml`).
