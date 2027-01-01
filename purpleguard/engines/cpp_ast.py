@@ -16,7 +16,7 @@ Analyzers with multi-step SARIF `codeFlows` traces:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import importlib.util
 from pathlib import Path
 import re
@@ -502,7 +502,7 @@ def _parse_single_or_block(tokens: list[Token], start: int, end: int) -> tuple[l
         return _parse_block_stmts(tokens, start + 1, close), close + 1
     # Single statement (could be return, nested if, or simple stmt)
     if tokens[start].kind == "IDENT" and tokens[start].value == "if":
-        sub = _parse_block_stmts(tokens, start, min(end, start + 1))
+        _parse_block_stmts(tokens, start, min(end, start + 1))
         # Fall back to scanning until end of single if
         cond_end = _find_matching(tokens, start + 1, "(", ")") if start + 1 < end and tokens[start + 1].value == "(" else start
         then_b, nxt = _parse_single_or_block(tokens, cond_end + 1, end)
@@ -1334,210 +1334,283 @@ class _CppAnalyzer:
         walk(fn.body)
 
     # --- Analyzer 3: Lifetime / Use-After-Free (CWE-416) & Double-Free (CWE-415) ---
+    @staticmethod
+    def _unlink_alias(aliases: dict[str, set[str]], var: str) -> None:
+        for peer in list(aliases.pop(var, ())):
+            if peer in aliases:
+                aliases[peer].discard(var)
+
+    @classmethod
+    def _link_alias(cls, aliases: dict[str, set[str]], dst: str, src: str) -> None:
+        if dst == src:
+            return
+        cls._unlink_alias(aliases, dst)
+        group = {dst, src} | aliases.get(src, set())
+        for member in group:
+            aliases[member] = set(group) - {member}
+
+    @staticmethod
+    def _extract_direct_ptr_rhs(rhs_toks: list[Token]) -> str | None:
+        # Strip leading C-style casts like `(char *)` or `(Node *)`
+        idx = 0
+        while idx < len(rhs_toks) and rhs_toks[idx].value == "(":
+            end_p = _find_matching(rhs_toks, idx, "(", ")")
+            if end_p <= idx:
+                break
+            idx = end_p + 1
+        rem = rhs_toks[idx:]
+        if not rem:
+            return None
+        # Only direct pointer identifier / member copy (no arithmetic/calls)
+        if any(t.value in ("(", "+", "-", "*", "/", "&", "[") for t in rem):
+            return None
+        lval = _extract_lvalue_expr(rem)
+        if lval and lval not in ("NULL", "nullptr", "0"):
+            return lval
+        return None
+
+    def _lifetime_emit_uaf(
+        self,
+        fn: CppFunction,
+        var: str,
+        st_map: dict[str, tuple[str, int, int]],
+        lineno: int,
+        title: str,
+        summary: str,
+        remediation: str,
+        alloc_label: str,
+        free_label: str,
+        use_label: str,
+        confidence: float = 0.95,
+    ) -> None:
+        _, alloc_ln, free_ln = st_map[var]
+        self._emit(
+            rule_id="sast.cpp.cwe-416.use-after-free",
+            title=title,
+            cwes=["CWE-416"],
+            severity=Severity.CRITICAL,
+            confidence=confidence,
+            lineno=lineno,
+            symbol=fn.name,
+            summary=summary.format(var=var, free_ln=free_ln, lineno=lineno),
+            remediation=remediation,
+            trace=[
+                (alloc_ln, alloc_label),
+                (free_ln, free_label),
+                (lineno, use_label),
+            ],
+        )
+
+    def _lifetime_handle_return(
+        self,
+        fn: CppFunction,
+        st: ReturnStmt,
+        st_map: dict[str, tuple[str, int, int]],
+    ) -> None:
+        used = _deref_or_used_vars(st.tokens, set(self.free_helpers)) | _idents_in(st.tokens)
+        for var in used:
+            if var in st_map and st_map[var][0] == "FREED":
+                self._lifetime_emit_uaf(
+                    fn,
+                    var,
+                    st_map,
+                    st.line,
+                    title=f"Returning freed pointer '{var}' (Use-After-Free)",
+                    summary="Pointer '{var}' freed at line {free_ln} is returned at line {lineno}.",
+                    remediation=f"Set '{var} = NULL/nullptr' after release and do not return or dereference freed memory.",
+                    alloc_label=f"Pointer '{var}' initialized/allocated",
+                    free_label=f"Pointer '{var}' released",
+                    use_label=f"Freed pointer '{var}' returned",
+                    confidence=0.94,
+                )
+
+    def _lifetime_handle_free(
+        self,
+        fn: CppFunction,
+        st: SimpleStmt,
+        st_map: dict[str, tuple[str, int, int]],
+        raii_vars: set[str],
+        aliases: dict[str, set[str]],
+    ) -> None:
+        for fvar in _freed_vars_in_stmt(st, self.free_helpers):
+            if fvar in raii_vars:
+                continue
+            prev = st_map.get(fvar)
+            if prev and prev[0] == "FREED":
+                _, alloc_ln, first_free_ln = prev
+                self._emit(
+                    rule_id="sast.cpp.cwe-415.double-free",
+                    title=f"Double-Free of pointer '{fvar}'",
+                    cwes=["CWE-415"],
+                    severity=Severity.CRITICAL,
+                    confidence=0.96,
+                    lineno=st.line,
+                    symbol=fn.name,
+                    summary=f"Pointer '{fvar}' freed at line {first_free_ln} is freed again at line {st.line} without reassignment.",
+                    remediation=f"Set '{fvar} = NULL/nullptr' immediately after freeing, or use RAII (std::unique_ptr).",
+                    trace=[
+                        (alloc_ln, f"Pointer '{fvar}' allocated/acquired"),
+                        (first_free_ln, f"First free/delete of '{fvar}'"),
+                        (st.line, f"Second free/delete of '{fvar}' (Double-Free)"),
+                    ],
+                )
+            else:
+                alloc_ln = prev[1] if prev else fn.start_line
+                st_map[fvar] = ("FREED", alloc_ln, st.line)
+                for peer in aliases.get(fvar, ()):
+                    peer_prev = st_map.get(peer)
+                    peer_alloc = peer_prev[1] if peer_prev else alloc_ln
+                    st_map[peer] = ("FREED", peer_alloc, st.line)
+
+    def _lifetime_handle_assign(
+        self,
+        fn: CppFunction,
+        st: SimpleStmt,
+        st_map: dict[str, tuple[str, int, int]],
+        lhs_lval: str,
+        rhs: list[Token],
+        aliases: dict[str, set[str]],
+    ) -> None:
+        # Check if RHS uses a freed pointer first (excluding self-nullification)
+        for uvar in _deref_or_used_vars(rhs, set(self.free_helpers)):
+            if uvar in st_map and st_map[uvar][0] == "FREED":
+                self._lifetime_emit_uaf(
+                    fn,
+                    uvar,
+                    st_map,
+                    st.line,
+                    title=f"Use-After-Free of pointer '{uvar}'",
+                    summary="Pointer '{var}' freed at line {free_ln} is accessed at line {lineno}.",
+                    remediation=f"Set '{uvar} = NULL/nullptr' after free/delete and check before dereferencing.",
+                    alloc_label=f"Pointer '{uvar}' allocated",
+                    free_label=f"Pointer '{uvar}' freed",
+                    use_label=f"Freed pointer '{uvar}' dereferenced/used",
+                )
+        rhs_txt = _tokens_to_text(rhs).strip()
+        rhs_calls = {c[0] for c in _extract_calls(rhs)}
+        if rhs_txt in ("NULL", "nullptr", "0", "(void *)0", "(void*)0"):
+            self._unlink_alias(aliases, lhs_lval)
+            st_map[lhs_lval] = ("NULLIFIED", st.line, 0)
+        elif (rhs_calls & _ALLOC_FUNCS) or any(t.value == "new" for t in rhs):
+            self._unlink_alias(aliases, lhs_lval)
+            st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
+        else:
+            src_ptr = self._extract_direct_ptr_rhs(rhs)
+            if src_ptr and src_ptr != lhs_lval:
+                self._link_alias(aliases, lhs_lval, src_ptr)
+                if src_ptr in st_map:
+                    st_map[lhs_lval] = st_map[src_ptr]
+                else:
+                    st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
+            elif lhs_lval in st_map and st_map[lhs_lval][0] == "FREED":
+                self._unlink_alias(aliases, lhs_lval)
+                st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
+
+    def _lifetime_handle_simple(
+        self,
+        fn: CppFunction,
+        st: SimpleStmt,
+        st_map: dict[str, tuple[str, int, int]],
+        raii_vars: set[str],
+        aliases: dict[str, set[str]],
+    ) -> None:
+        if _RAII_PAT.search(st.text):
+            lhs, _ = _assigned_lhs(st)
+            if lhs:
+                raii_vars.add(lhs)
+            return
+
+        # 1. Check for free / delete / helper free
+        self._lifetime_handle_free(fn, st, st_map, raii_vars, aliases)
+
+        # 2. Check for assignment / nullification / reallocation (including struct fields `obj->buf = NULL`)
+        lhs, rhs = _assigned_lhs(st)
+        lhs_lval = lhs
+        if lhs_lval is None and rhs:
+            eq_idx = next((idx for idx, t in enumerate(st.tokens) if t.value == "="), -1)
+            if eq_idx > 0:
+                lhs_lval = _extract_lvalue_expr(st.tokens[:eq_idx])
+
+        if lhs_lval and rhs:
+            self._lifetime_handle_assign(fn, st, st_map, lhs_lval, rhs, aliases)
+        else:
+            # Non-assignment statement: check deref/call uses of freed pointers
+            for uvar in _deref_or_used_vars(st.tokens, set(self.free_helpers)):
+                if uvar in st_map and st_map[uvar][0] == "FREED":
+                    self._lifetime_emit_uaf(
+                        fn,
+                        uvar,
+                        st_map,
+                        st.line,
+                        title=f"Use-After-Free of pointer '{uvar}'",
+                        summary="Pointer '{var}' freed at line {free_ln} is dereferenced/used at line {lineno}.",
+                        remediation=f"Set '{uvar} = NULL/nullptr' after free/delete and avoid post-free access.",
+                        alloc_label=f"Pointer '{uvar}' allocated",
+                        free_label=f"Pointer '{uvar}' freed",
+                        use_label=f"Freed pointer '{uvar}' accessed",
+                    )
+
+    def _lifetime_handle_if(
+        self,
+        fn: CppFunction,
+        st: IfStmt,
+        st_map: dict[str, tuple[str, int, int]],
+        raii_vars: set[str],
+        aliases: dict[str, set[str]],
+    ) -> dict[str, tuple[str, int, int]]:
+        cond_val = _eval_const_cond(st.cond_text)
+        if cond_val is True:
+            return self._walk_lifetime_stmts(fn, st.then_body, st_map, raii_vars, aliases)
+        if cond_val is False:
+            return self._walk_lifetime_stmts(fn, st.else_body, st_map, raii_vars, aliases) if st.else_body else st_map
+        then_state = self._walk_lifetime_stmts(fn, st.then_body, st_map, raii_vars, aliases)
+        else_state = self._walk_lifetime_stmts(fn, st.else_body, st_map, raii_vars, aliases)
+        then_exits = _branch_always_exits(st.then_body)
+        else_exits = _branch_always_exits(st.else_body)
+        if then_exits and not else_exits:
+            # Fall-through comes only from else / skipping then
+            return else_state if st.else_body else st_map
+        if else_exits and not then_exits:
+            return then_state
+        if not then_exits and not else_exits:
+            # Merge: if freed in BOTH branches (or freed in then with no else), propagate conservatively
+            for var in set(then_state) | set(else_state):
+                t_val = then_state.get(var)
+                e_val = else_state.get(var)
+                if t_val and t_val[0] == "FREED" and (not st.else_body or (e_val and e_val[0] == "FREED")):
+                    st_map[var] = t_val
+                elif t_val and e_val and t_val[0] == e_val[0]:
+                    st_map[var] = t_val
+        return st_map
+
+    def _walk_lifetime_stmts(
+        self,
+        fn: CppFunction,
+        stmts: list[Any],
+        cur_state: dict[str, tuple[str, int, int]],
+        raii_vars: set[str],
+        aliases: dict[str, set[str]],
+    ) -> dict[str, tuple[str, int, int]]:
+        st_map = dict(cur_state)
+        for st in stmts:
+            if isinstance(st, BlockStmt):
+                st_map = self._walk_lifetime_stmts(fn, st.stmts, st_map, raii_vars, aliases)
+            elif isinstance(st, IfStmt):
+                st_map = self._lifetime_handle_if(fn, st, st_map, raii_vars, aliases)
+            elif isinstance(st, LoopStmt):
+                self._walk_lifetime_stmts(fn, st.body, st_map, raii_vars, aliases)
+            elif isinstance(st, ReturnStmt):
+                self._lifetime_handle_return(fn, st, st_map)
+            elif isinstance(st, SimpleStmt):
+                self._lifetime_handle_simple(fn, st, st_map, raii_vars, aliases)
+        return st_map
+
     def _analyze_lifetime_uaf_double_free(self, fn: CppFunction) -> None:
-        # state[var] = (status, alloc_line, free_line)
-        # status in {"ALLOCATED", "FREED", "NULLIFIED"}
+        # state[var] = (status, alloc_line, free_line); status in {"ALLOCATED", "FREED", "NULLIFIED"}
         state: dict[str, tuple[str, int, int]] = {}
         raii_vars: set[str] = set()
         aliases: dict[str, set[str]] = {}
-
-        def _unlink_alias(var: str) -> None:
-            for peer in list(aliases.pop(var, ())):
-                if peer in aliases:
-                    aliases[peer].discard(var)
-
-        def _link_alias(dst: str, src: str) -> None:
-            if dst == src:
-                return
-            _unlink_alias(dst)
-            group = {dst, src} | aliases.get(src, set())
-            for member in group:
-                aliases[member] = set(group) - {member}
-
-        def _extract_direct_ptr_rhs(rhs_toks: list[Token]) -> str | None:
-            # Strip leading C-style casts like `(char *)` or `(Node *)`
-            idx = 0
-            while idx < len(rhs_toks) and rhs_toks[idx].value == "(":
-                end_p = _find_matching(rhs_toks, idx, "(", ")")
-                if end_p <= idx:
-                    break
-                idx = end_p + 1
-            rem = rhs_toks[idx:]
-            if not rem:
-                return None
-            # Only direct pointer identifier / member copy (no arithmetic/calls)
-            if any(t.value in ("(", "+", "-", "*", "/", "&", "[") for t in rem):
-                return None
-            lval = _extract_lvalue_expr(rem)
-            if lval and lval not in ("NULL", "nullptr", "0"):
-                return lval
-            return None
-
-        def walk(stmts: list[Any], cur_state: dict[str, tuple[str, int, int]]) -> dict[str, tuple[str, int, int]]:
-            st_map = dict(cur_state)
-            for st in stmts:
-                if isinstance(st, BlockStmt):
-                    st_map = walk(st.stmts, st_map)
-                elif isinstance(st, IfStmt):
-                    cond_val = _eval_const_cond(st.cond_text)
-                    if cond_val is True:
-                        st_map = walk(st.then_body, st_map)
-                        continue
-                    if cond_val is False:
-                        st_map = walk(st.else_body, st_map) if st.else_body else st_map
-                        continue
-                    then_state = walk(st.then_body, st_map)
-                    else_state = walk(st.else_body, st_map)
-                    then_exits = _branch_always_exits(st.then_body)
-                    else_exits = _branch_always_exits(st.else_body)
-                    if then_exits and not else_exits:
-                        # Fall-through comes only from else / skipping then
-                        st_map = else_state if st.else_body else st_map
-                    elif else_exits and not then_exits:
-                        st_map = then_state
-                    elif not then_exits and not else_exits:
-                        # Merge: if freed in BOTH branches (or freed in then with no else), propagate conservatively
-                        for var in set(then_state) | set(else_state):
-                            t_val = then_state.get(var)
-                            e_val = else_state.get(var)
-                            if t_val and t_val[0] == "FREED" and (not st.else_body or (e_val and e_val[0] == "FREED")):
-                                st_map[var] = t_val
-                            elif t_val and e_val and t_val[0] == e_val[0]:
-                                st_map[var] = t_val
-                elif isinstance(st, LoopStmt):
-                    walk(st.body, st_map)
-                elif isinstance(st, ReturnStmt):
-                    used = _deref_or_used_vars(st.tokens, set(self.free_helpers)) | _idents_in(st.tokens)
-                    for var in used:
-                        if var in st_map and st_map[var][0] == "FREED":
-                            _, alloc_ln, free_ln = st_map[var]
-                            self._emit(
-                                rule_id="sast.cpp.cwe-416.use-after-free",
-                                title=f"Returning freed pointer '{var}' (Use-After-Free)",
-                                cwes=["CWE-416"],
-                                severity=Severity.CRITICAL,
-                                confidence=0.94,
-                                lineno=st.line,
-                                symbol=fn.name,
-                                summary=f"Pointer '{var}' freed at line {free_ln} is returned at line {st.line}.",
-                                remediation=f"Set '{var} = NULL/nullptr' after release and do not return or dereference freed memory.",
-                                trace=[
-                                    (alloc_ln, f"Pointer '{var}' initialized/allocated"),
-                                    (free_ln, f"Pointer '{var}' released"),
-                                    (st.line, f"Freed pointer '{var}' returned"),
-                                ],
-                            )
-                elif isinstance(st, SimpleStmt):
-                    if _RAII_PAT.search(st.text):
-                        lhs, _ = _assigned_lhs(st)
-                        if lhs:
-                            raii_vars.add(lhs)
-                        continue
-
-                    # 1. Check for free / delete / helper free
-                    for fvar in _freed_vars_in_stmt(st, self.free_helpers):
-                        if fvar in raii_vars:
-                            continue
-                        prev = st_map.get(fvar)
-                        if prev and prev[0] == "FREED":
-                            _, alloc_ln, first_free_ln = prev
-                            self._emit(
-                                rule_id="sast.cpp.cwe-415.double-free",
-                                title=f"Double-Free of pointer '{fvar}'",
-                                cwes=["CWE-415"],
-                                severity=Severity.CRITICAL,
-                                confidence=0.96,
-                                lineno=st.line,
-                                symbol=fn.name,
-                                summary=f"Pointer '{fvar}' freed at line {first_free_ln} is freed again at line {st.line} without reassignment.",
-                                remediation=f"Set '{fvar} = NULL/nullptr' immediately after freeing, or use RAII (std::unique_ptr).",
-                                trace=[
-                                    (alloc_ln, f"Pointer '{fvar}' allocated/acquired"),
-                                    (first_free_ln, f"First free/delete of '{fvar}'"),
-                                    (st.line, f"Second free/delete of '{fvar}' (Double-Free)"),
-                                ],
-                            )
-                        else:
-                            alloc_ln = prev[1] if prev else fn.start_line
-                            st_map[fvar] = ("FREED", alloc_ln, st.line)
-                            for peer in aliases.get(fvar, ()):
-                                peer_prev = st_map.get(peer)
-                                peer_alloc = peer_prev[1] if peer_prev else alloc_ln
-                                st_map[peer] = ("FREED", peer_alloc, st.line)
-
-                    # 2. Check for assignment / nullification / reallocation (including struct fields `obj->buf = NULL`)
-                    lhs, rhs = _assigned_lhs(st)
-                    lhs_lval = lhs
-                    if lhs_lval is None and rhs:
-                        eq_idx = next((idx for idx, t in enumerate(st.tokens) if t.value == "="), -1)
-                        if eq_idx > 0:
-                            lhs_lval = _extract_lvalue_expr(st.tokens[:eq_idx])
-
-                    if lhs_lval and rhs:
-                        # Check if RHS uses a freed pointer first (excluding self-nullification)
-                        rhs_used = _deref_or_used_vars(rhs, set(self.free_helpers))
-                        for uvar in rhs_used:
-                            if uvar in st_map and st_map[uvar][0] == "FREED":
-                                _, alloc_ln, free_ln = st_map[uvar]
-                                self._emit(
-                                    rule_id="sast.cpp.cwe-416.use-after-free",
-                                    title=f"Use-After-Free of pointer '{uvar}'",
-                                    cwes=["CWE-416"],
-                                    severity=Severity.CRITICAL,
-                                    confidence=0.95,
-                                    lineno=st.line,
-                                    symbol=fn.name,
-                                    summary=f"Pointer '{uvar}' freed at line {free_ln} is accessed at line {st.line}.",
-                                    remediation=f"Set '{uvar} = NULL/nullptr' after free/delete and check before dereferencing.",
-                                    trace=[
-                                        (alloc_ln, f"Pointer '{uvar}' allocated"),
-                                        (free_ln, f"Pointer '{uvar}' freed"),
-                                        (st.line, f"Freed pointer '{uvar}' dereferenced/used"),
-                                    ],
-                                )
-                        rhs_txt = _tokens_to_text(rhs).strip()
-                        rhs_calls = {c[0] for c in _extract_calls(rhs)}
-                        if rhs_txt in ("NULL", "nullptr", "0", "(void *)0", "(void*)0"):
-                            _unlink_alias(lhs_lval)
-                            st_map[lhs_lval] = ("NULLIFIED", st.line, 0)
-                        elif (rhs_calls & _ALLOC_FUNCS) or any(t.value == "new" for t in rhs):
-                            _unlink_alias(lhs_lval)
-                            st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
-                        else:
-                            src_ptr = _extract_direct_ptr_rhs(rhs)
-                            if src_ptr and src_ptr != lhs_lval:
-                                _link_alias(lhs_lval, src_ptr)
-                                if src_ptr in st_map:
-                                    st_map[lhs_lval] = st_map[src_ptr]
-                                else:
-                                    st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
-                            elif lhs_lval in st_map and st_map[lhs_lval][0] == "FREED":
-                                _unlink_alias(lhs_lval)
-                                st_map[lhs_lval] = ("ALLOCATED", st.line, 0)
-                    else:
-                        # Non-assignment statement: check deref/call uses of freed pointers
-                        for uvar in _deref_or_used_vars(st.tokens, set(self.free_helpers)):
-                            if uvar in st_map and st_map[uvar][0] == "FREED":
-                                _, alloc_ln, free_ln = st_map[uvar]
-                                self._emit(
-                                    rule_id="sast.cpp.cwe-416.use-after-free",
-                                    title=f"Use-After-Free of pointer '{uvar}'",
-                                    cwes=["CWE-416"],
-                                    severity=Severity.CRITICAL,
-                                    confidence=0.95,
-                                    lineno=st.line,
-                                    symbol=fn.name,
-                                    summary=f"Pointer '{uvar}' freed at line {free_ln} is dereferenced/used at line {st.line}.",
-                                    remediation=f"Set '{uvar} = NULL/nullptr' after free/delete and avoid post-free access.",
-                                    trace=[
-                                        (alloc_ln, f"Pointer '{uvar}' allocated"),
-                                        (free_ln, f"Pointer '{uvar}' freed"),
-                                        (st.line, f"Freed pointer '{uvar}' accessed"),
-                                    ],
-                                )
-            return st_map
-
-        walk(fn.body, state)
+        self._walk_lifetime_stmts(fn, fn.body, state, raii_vars, aliases)
 
     # --- Analyzer 4: Resource & Handle Leak on Early-Return Paths (CWE-404 / CWE-401 / CWE-775) ---
     def _collect_escaped_handles(self, fn: CppFunction) -> set[str]:

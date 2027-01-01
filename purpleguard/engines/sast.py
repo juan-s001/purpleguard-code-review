@@ -628,7 +628,7 @@ class _PythonSASTVisitor(ast.NodeVisitor):
         disabled_verify = _is_const_bool(_kwarg_value(node, "verify"), False)
         options_kw = _kwarg_value(node, "options")
         if isinstance(options_kw, ast.Dict):
-            for k, v in zip(options_kw.keys, options_kw.values):
+            for k, v in zip(options_kw.keys, options_kw.values, strict=False):
                 if isinstance(k, ast.Constant) and k.value == "verify_signature" and _is_const_bool(v, False):
                     disabled_verify = True
         algs_kw = _kwarg_value(node, "algorithms")

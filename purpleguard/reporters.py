@@ -301,7 +301,7 @@ def format_markdown(
     baseline: BaselineResult | None = None,
 ) -> str:
     lines: list[str] = [
-        f"# PurpleGuard Security Report",
+        "# PurpleGuard Security Report",
         "",
         f"- **Target**: `{report.target}`",
         f"- **Engines**: `{', '.join(report.engines_executed)}`",

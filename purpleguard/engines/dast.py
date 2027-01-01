@@ -19,7 +19,6 @@ from pathlib import Path
 import re
 import secrets
 import time
-from typing import Any
 from urllib.parse import urlencode, urljoin, urlparse
 
 from purpleguard.guardrails import redact_secret, validate_dast_target

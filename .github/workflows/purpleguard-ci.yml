@@ -36,9 +36,10 @@ jobs:
           python3 golden/runner.py validate
           python3 golden/tests_negative_controls.py
 
-      - name: Type-check with mypy
+      - name: Type-check with mypy & lint with ruff
         run: |
-          python3 -m pip install --quiet mypy
+          python3 -m pip install --quiet mypy ruff
+          ruff check --select F,B,E9 purpleguard
           mypy purpleguard codereview
 
       - name: Run C/C++ synthetic regression benchmark harness
