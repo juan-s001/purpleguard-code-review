@@ -945,13 +945,27 @@ class _CppAnalyzer:
             return
 
         m_malloc_arr = re.search(
-            r"\b([A-Za-z_]\w*)\s*=\s*(?:\([^)]+\)\s*)?(?:malloc|calloc)\s*\(\s*(\d+)\s*(?:\*|,\s*)sizeof\b",
+            r"\b([A-Za-z_]\w*)\s*=\s*(?:\([^)]+\)\s*)?(?:malloc|calloc)\s*\(\s*(\d+)\s*(?:\*\s*|,\s*)sizeof\b",
             st.text,
         )
         if m_malloc_arr:
             arr_name, sz_val = m_malloc_arr.group(1), int(m_malloc_arr.group(2), 0)
             if sz_val > 0:
                 heap_arrays[arr_name] = (st.line, sz_val)
+            return
+
+        # CWE-131: Allocating a typed non-char pointer with a bare element count without sizeof()
+        m_no_sizeof = re.search(
+            r"\b([A-Za-z_]\w*)\s*=\s*\(\s*(?:int|short|long|int64_t|size_t|wchar_t|float|double|struct\s+\w+|twoIntsStruct)\s*\*\s*\)\s*(malloc|alloca|ALLOCA)\s*\(\s*(\d+)\s*\)",
+            st.text,
+        )
+        if m_no_sizeof:
+            arr_name, alloc_fn, raw_sz = m_no_sizeof.group(1), m_no_sizeof.group(2), int(m_no_sizeof.group(3), 0)
+            if raw_sz > 0:
+                is_stack = alloc_fn in ("alloca", "ALLOCA")
+                cwe_main = "CWE-121" if is_stack else "CWE-122"
+                rule_id = "sast.cpp.cwe-121.incorrect-buffer-size" if is_stack else "sast.cpp.cwe-122.incorrect-buffer-size"
+                ctx.setdefault("undersized_ptrs", {})[arr_name] = (st.line, raw_sz, alloc_fn, cwe_main, rule_id)
 
     def _oob_check_calls(self, fn: CppFunction, st: SimpleStmt, ctx: dict[str, Any]) -> None:
         const_ints: dict[str, tuple[int, int]] = ctx["const_ints"]
@@ -967,6 +981,24 @@ class _CppAnalyzer:
             if fname in ("memcpy", "memmove") and len(args) >= 3:
                 dst_txt = _tokens_to_text(args[0]).strip()
                 sz_txt = _tokens_to_text(args[2]).strip()
+                undersized: dict[str, tuple[int, int, str, str, str]] = ctx.get("undersized_ptrs", {})
+                if dst_txt in undersized and "sizeof" in sz_txt:
+                    alloc_ln, raw_sz, alloc_fn, cwe_main, rule_id = undersized[dst_txt]
+                    self._emit(
+                        rule_id=rule_id,
+                        title=f"Buffer overflow into '{dst_txt}' allocated via {alloc_fn}({raw_sz}) without sizeof()",
+                        cwes=[cwe_main, "CWE-131"],
+                        severity=Severity.CRITICAL,
+                        confidence=0.95,
+                        lineno=cline,
+                        symbol=fn.name,
+                        summary=f"'{dst_txt}' was allocated with {alloc_fn}({raw_sz}) (bytes, missing sizeof) at line {alloc_ln}, then written via {fname}() with '{sz_txt}'.",
+                        remediation=f"Multiply element count by sizeof(*{dst_txt}) in {alloc_fn}().",
+                        trace=[
+                            (alloc_ln, f"'{dst_txt}' allocated with bare size {raw_sz} (missing sizeof)"),
+                            (cline, f"{fname}() writes '{sz_txt}' bytes into undersized '{dst_txt}'"),
+                        ],
+                    )
                 m_field = re.match(r"^([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)$", dst_txt)
                 if m_field:
                     base_ptr, field_name = m_field.group(1), m_field.group(2)
@@ -987,13 +1019,56 @@ class _CppAnalyzer:
                         )
 
     def _oob_handle_assignment(self, fn: CppFunction, st: SimpleStmt, ctx: dict[str, Any]) -> None:
-        lhs, rhs = _assigned_lhs(st)
-        if not lhs or not rhs:
-            return
         const_ints: dict[str, tuple[int, int]] = ctx["const_ints"]
         untrusted_ints: dict[str, int] = ctx["untrusted_ints"]
         max_bound_ints: dict[str, tuple[int, str]] = ctx["max_bound_ints"]
         overflow_guarded: set[str] = ctx["overflow_guarded"]
+
+        # CWE-190: unguarded unary increment `data++;` or `++data;`
+        m_inc = re.fullmatch(r"\s*(?:\+\+\s*([A-Za-z_]\w*)|([A-Za-z_]\w*)\s*\+\+)\s*;?\s*", st.text)
+        if m_inc:
+            v = m_inc.group(1) or m_inc.group(2)
+            if v and v not in overflow_guarded:
+                if v in max_bound_ints:
+                    src_ln, const_name = max_bound_ints[v]
+                    self._emit(
+                        rule_id="sast.cpp.cwe-190.integer-overflow",
+                        title=f"Integer overflow incrementing max-bound variable '{v}' ({const_name})",
+                        cwes=["CWE-190"],
+                        severity=Severity.HIGH,
+                        confidence=0.95,
+                        lineno=st.line,
+                        symbol=fn.name,
+                        summary=f"Variable '{v}' set to {const_name} at line {src_ln} overflows on '{st.text.strip()}' without an overflow guard.",
+                        remediation=f"Guard with 'if ({v} < {const_name})' before incrementing.",
+                        trace=[
+                            (src_ln, f"'{v}' set to boundary value {const_name}"),
+                            (st.line, f"Unguarded increment '{st.text.strip()}' overflows"),
+                        ],
+                    )
+                    return
+                if v in untrusted_ints:
+                    src_ln = untrusted_ints[v]
+                    self._emit(
+                        rule_id="sast.cpp.cwe-190.integer-overflow",
+                        title=f"Potential integer overflow incrementing untrusted '{v}'",
+                        cwes=["CWE-190"],
+                        severity=Severity.HIGH,
+                        confidence=0.88,
+                        lineno=st.line,
+                        symbol=fn.name,
+                        summary=f"Untrusted integer '{v}' (from line {src_ln}) is incremented without an upper-bound guard.",
+                        remediation="Validate operand is strictly less than type MAX before incrementing.",
+                        trace=[
+                            (src_ln, f"Untrusted integer assigned to '{v}'"),
+                            (st.line, f"Unguarded increment '{st.text.strip()}'"),
+                        ],
+                    )
+                    return
+
+        lhs, rhs = _assigned_lhs(st)
+        if not lhs or not rhs:
+            return
 
         rhs_ids = _idents_in(rhs)
         rhs_calls = {c[0] for c in _extract_calls(rhs)}
@@ -1069,6 +1144,25 @@ class _CppAnalyzer:
         upper_bounded: set[str] = ctx["upper_bounded"]
 
         arr_name, idx_var = m_idx_write.group(1), m_idx_write.group(2)
+        undersized: dict[str, tuple[int, int, str, str, str]] = ctx.get("undersized_ptrs", {})
+        if arr_name in undersized:
+            alloc_ln, raw_sz, alloc_fn, cwe_main, rule_id = undersized[arr_name]
+            self._emit(
+                rule_id=rule_id,
+                title=f"Buffer write to '{arr_name}' allocated via {alloc_fn}({raw_sz}) without sizeof()",
+                cwes=[cwe_main, "CWE-131"],
+                severity=Severity.CRITICAL,
+                confidence=0.93,
+                lineno=st.line,
+                symbol=fn.name,
+                summary=f"'{arr_name}' was allocated with {alloc_fn}({raw_sz}) (bytes, missing sizeof) at line {alloc_ln}, then indexed at '{arr_name}[{idx_var}]'.",
+                remediation=f"Multiply element count by sizeof(*{arr_name}) in {alloc_fn}().",
+                trace=[
+                    (alloc_ln, f"'{arr_name}' allocated with bare size {raw_sz} (missing sizeof)"),
+                    (st.line, f"Indexed write '{arr_name}[{idx_var}]' overflows undersized buffer"),
+                ],
+            )
+            return
         is_heap = arr_name in heap_arrays
         if arr_name not in stack_arrays and not is_heap:
             return

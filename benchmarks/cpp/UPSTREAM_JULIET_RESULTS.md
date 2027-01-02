@@ -10,10 +10,10 @@
 
 | Suite | Pairs | TP | FN | FP | TN | Recall (TPR) | FPR (Patched) | Precision | F1 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Upstream NIST Juliet C/C++ 1.3 (live CI `juliet-ci`, canonical)** | 400 | 250 | 150 | 25 | 375 | **0.625** | **0.062** | **0.909** | **0.741** |
+| **Upstream NIST Juliet C/C++ 1.3 (live CI `juliet-ci`, canonical)** | 400 | 278 | 122 | 25 | 375 | **0.695** | **0.062** | **0.917** | **0.791** |
 | *Earlier local run (historical, non-canonical)* | 400 | 304 | 96 | 46 | 354 | *0.760* | *0.115* | *0.869* | *0.811* |
 
-> **Honesty Note on CI Reproduction:** The `juliet-ci` job in `.github/workflows/purpleguard-ci.yml` reproduces 400 pairs live from `arichardson/juliet-test-suite-c` and enforces per-CWE non-regression floors via `benchmarks/cpp/check_juliet_floors.py`. Across `v1.2.0` → `v1.3.0`: `realloc` pointer-alias tracking eliminated **7/7 `CWE-401` FPs** (`0.140 → 0.000` FPR, `0.913` F1), and expanding format sinks (`SNPRINTF`/`vsnprintf`/wide-char) plus inter-procedural constant-string parameter summaries lifted **`CWE-134` recall `0.400 → 0.940`** (**`0.500 → 0.825` F1**), lifting overall F1 **`0.688 → 0.741`**. The per-CWE table below reflects **only the canonical live CI run**.
+> **Honesty Note on CI Reproduction:** The `juliet-ci` job in `.github/workflows/purpleguard-ci.yml` reproduces 400 pairs live from `arichardson/juliet-test-suite-c` and enforces per-CWE non-regression floors via `benchmarks/cpp/check_juliet_floors.py`. Across `v1.2.0` → `v1.3.0`: `realloc` pointer-alias tracking eliminated **7/7 `CWE-401` FPs** (`0.140 → 0.000` FPR, `0.913` F1), and expanding format sinks plus constant-string parameter summaries lifted **`CWE-134` recall `0.400 → 0.940`** (`0.825` F1). Adding unary `++` overflow detection, fixing whitespace handling in `malloc(N * sizeof(...))`, and detecting `CWE-131` bare-size `malloc(N)`/`ALLOCA(N)` allocations lifted **`CWE-190` recall `0.480 → 0.800`**, **`CWE-122` recall `0.060 → 0.240`**, and **`CWE-121` recall `0.160 → 0.220`** with **0 new false positives** (`0.625 → 0.695` recall, `0.741 → 0.791` F1). The per-CWE table below reflects **only the canonical live CI run**.
 
 ## Breakdown by CWE (Live CI `juliet-ci`)
 
@@ -22,16 +22,16 @@
 | `CWE-415` | Double Free | 50 | 0 | 0 | 50 | **1.000** | **0.000** | **1.000** | **1.000** |
 | `CWE-416` | Use-After-Free | 50 | 0 | 2 | 48 | **1.000** | **0.040** | **0.962** | **0.980** |
 | `CWE-401` | Memory Leak | 42 | 8 | 0 | 50 | **0.840** | **0.000** | **1.000** | **0.913** |
+| `CWE-190` | Integer Overflow | 40 | 10 | 0 | 50 | **0.800** | **0.000** | **1.000** | **0.889** |
 | `CWE-134` | Uncontrolled Format String | 47 | 3 | 17 | 33 | **0.940** | **0.340** | **0.734** | **0.825** |
 | `CWE-404` | Improper Resource Shutdown | 26 | 24 | 0 | 50 | **0.520** | **0.000** | **1.000** | **0.684** |
-| `CWE-190` | Integer Overflow | 24 | 26 | 0 | 50 | **0.480** | **0.000** | **1.000** | **0.649** |
-| `CWE-121` | Stack-Based Buffer Overflow | 8 | 42 | 3 | 47 | **0.160** | **0.060** | **0.727** | **0.262** |
-| `CWE-122` | Heap-Based Buffer Overflow | 3 | 47 | 3 | 47 | **0.060** | **0.060** | **0.500** | **0.107** |
+| `CWE-122` | Heap-Based Buffer Overflow | 12 | 38 | 3 | 47 | **0.240** | **0.060** | **0.800** | **0.369** |
+| `CWE-121` | Stack-Based Buffer Overflow | 11 | 39 | 3 | 47 | **0.220** | **0.060** | **0.786** | **0.344** |
 
 ## Honest Failure Analysis
 
-- **Strong families (`0.825–1.000` F1)**: Lifetime tracking (`CWE-415`, `CWE-416`), memory leak detection (`CWE-401`, `0.000` FPR), and uncontrolled format strings (`CWE-134`, `0.940` recall / `0.340` FPR).
-- **Weak families (`CWE-121`, `CWE-122`, `CWE-190`)**: Buffer-overflow recall is currently low (`0.160` stack, `0.060` heap) because many Juliet variants copy across `alloca`/`malloc`/`char data[N]` buffers using pointer indirection, wide strings, or `memcpy`/`memmove`/`strncpy`/`strcpy` flows without full buffer-size data-flow tracking. `CWE-190` has `0.000` FPR (`1.000` precision) at `0.480` recall.
+- **Strong families (`0.825–1.000` F1)**: Lifetime tracking (`CWE-415`, `CWE-416`), memory leak detection (`CWE-401`, `0.000` FPR), integer overflow (`CWE-190`, `0.800` recall / `0.000` FPR), and uncontrolled format strings (`CWE-134`, `0.940` recall / `0.340` FPR).
+- **Remaining buffer-overflow gap (`CWE-121` `0.220`, `CWE-122` `0.240`)**: Still misses `CWE-193` off-by-one NUL-terminator copies, wide-character (`wchar_t`) buffers, and cross-function pointer indirection without full buffer-size data-flow tracking.
 - **Resource shutdown (`CWE-404`, `0.520` recall, `0.000` FPR)**: Misses primarily come from Windows-only API variants (`w32CreateFile`/`w32CloseHandle`) and mismatched cross-function close patterns (`open`/`fclose`).
 - **Remaining false positives (`CWE-134` at `0.340` FPR)**: Mostly wide-char (`wchar_t`) format variants and Juliet flow variants with runtime-determined control flow where conservative intra-procedural analysis over-approximates reachability.
 
