@@ -26,6 +26,19 @@ _CWE_FAMILIES: dict[str, str] = {
     "CWE-863": "authz",
     "CWE-352": "csrf",
     "CWE-601": "open-redirect",
+    "CWE-400": "dos",
+    "CWE-770": "dos",
+    "CWE-1333": "dos",
+    "CWE-200": "info-disclosure",
+    "CWE-209": "info-disclosure",
+    "CWE-359": "pii-exposure",
+    "CWE-327": "weak-crypto",
+    "CWE-328": "weak-crypto",
+    "CWE-330": "weak-crypto",
+    "CWE-319": "cleartext-transport",
+    "CWE-614": "insecure-cookie",
+    "CWE-693": "missing-hardening",
+    "CWE-942": "cors",
 }
 
 

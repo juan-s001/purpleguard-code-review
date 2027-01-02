@@ -762,9 +762,20 @@ class SCAEngine(SecurityEngine):
                     )
                 )
 
+        covered_packages = {(adv.ecosystem.lower(), adv.package.lower()) for adv in advisories}
+        covered_comps = sum(
+            1 for comp in components if (comp.ecosystem.lower(), comp.name.lower()) in covered_packages
+        )
+        uncovered_comps = len(components) - covered_comps
         notes = [
             f"Analyzed {len(components)} dependency component(s) offline ({reachable_count} reachable via imports)."
         ]
+        if components:
+            notes.append(
+                f"Offline advisory coverage: {covered_comps}/{len(components)} component(s) covered by "
+                f"{len(advisories)} loaded advisory record(s); {uncovered_comps} component(s) had no advisory "
+                "entries in this offline DB."
+            )
         used_external_db = (
             effective_db is not None
             and effective_db.exists()

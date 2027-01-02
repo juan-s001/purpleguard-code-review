@@ -250,8 +250,11 @@ def apply_rule_config(findings: list[Finding], config: PurpleGuardConfig) -> lis
         if ignored_by_glob:
             continue
 
-        # Severity overrides
+        # Severity overrides (copy to avoid mutating caller-owned Finding objects)
         if rule_id in sast_cfg.severity_overrides:
+            from copy import deepcopy
+
+            finding = deepcopy(finding)
             finding.severity = sast_cfg.severity_overrides[rule_id]
 
         kept.append(finding)
