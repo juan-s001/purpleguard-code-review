@@ -34,6 +34,8 @@ from purpleguard.models import (
 )
 
 CPP_EXTENSIONS = {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp"}
+# Detected for optional extras compatibility; the active analyzer below is
+# intentionally zero-dependency (tokenizer + brace parser + heuristic rules).
 HAS_TREE_SITTER_CPP = bool(
     importlib.util.find_spec("tree_sitter")
     and importlib.util.find_spec("tree_sitter_c")

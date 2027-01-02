@@ -232,7 +232,7 @@ def _snapshot_age_days(snapshot_path: Path) -> tuple[str | None, int | None]:
 def _parse_requirements_txt(path: Path, rel_path: str) -> list[Component]:
     comps: list[Component] = []
     exact_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:==|===)\s*([A-Za-z0-9_.\-+!]+)")
-    range_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:>=|~=|>)[\s]*([A-Za-z0-9_.\-+!]+)")
+    range_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:>=|<=|~=|!=|>|<)[\s]*([A-Za-z0-9_.\-+!]+)")
     for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
         stripped = line.split("#", 1)[0].split(";", 1)[0].strip()
         if not stripped or stripped.startswith("-"):
@@ -426,6 +426,50 @@ def discover_components(target: Path, files: list[Path]) -> list[Component]:
                 components.append(comp)
 
     return sorted(components, key=lambda c: (c.ecosystem, c.name.lower(), c.version))
+
+
+def collect_manifest_warnings(target: Path, files: list[Path]) -> list[str]:
+    """Return explicit warnings for skipped/unpinned/unparseable dependency manifests."""
+    root = target.resolve()
+    warnings: list[str] = []
+    pinned_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*(?:==|===|>=|<=|~=|!=|>|<)")
+    bare_re = re.compile(r"^\s*([A-Za-z0-9_.\-]+)(?:\[[^\]]+\])?\s*$")
+
+    for file_path in files:
+        rel_path = (
+            file_path.name
+            if root.is_file()
+            else file_path.resolve().relative_to(root).as_posix()
+        )
+        name = file_path.name.lower()
+        if name == "requirements.txt" or (name.startswith("requirements-") and name.endswith(".txt")):
+            for lineno, line in enumerate(file_path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                stripped = line.split("#", 1)[0].split(";", 1)[0].strip()
+                if not stripped or stripped.startswith("-"):
+                    continue
+                if not pinned_re.match(stripped) and bare_re.match(stripped):
+                    warnings.append(
+                        f"WARNING: Unpinned dependency '{stripped}' skipped in {rel_path}:{lineno} (no version specifier)."
+                    )
+        elif name == "go.mod":
+            for lineno, line in enumerate(file_path.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+                stripped = line.split("//", 1)[0].strip()
+                if stripped.startswith("replace "):
+                    warnings.append(
+                        f"WARNING: Skipped Go replace directive in {rel_path}:{lineno}."
+                    )
+        elif name == "package-lock.json":
+            try:
+                json.loads(file_path.read_text(encoding="utf-8", errors="ignore"))
+            except ValueError as exc:
+                warnings.append(f"WARNING: Could not parse {rel_path} as JSON: {exc}")
+        elif name in ("poetry.lock", "cargo.lock") and tomllib is not None:
+            try:
+                tomllib.loads(file_path.read_text(encoding="utf-8", errors="ignore"))
+            except ValueError as exc:
+                warnings.append(f"WARNING: Could not parse {rel_path} as TOML: {exc}")
+
+    return warnings
 
 
 def _parse_osv_record(rec: dict[str, Any]) -> list[Advisory]:
@@ -776,6 +820,7 @@ class SCAEngine(SecurityEngine):
                 f"{len(advisories)} loaded advisory record(s); {uncovered_comps} component(s) had no advisory "
                 "entries in this offline DB."
             )
+        notes.extend(collect_manifest_warnings(context.target, context.files))
         used_external_db = (
             effective_db is not None
             and effective_db.exists()
