@@ -281,19 +281,9 @@ def _direct_sink_kind(
     return None
 
 
-def analyze_interprocedural_taint(
+def _collect_taint_functions(
     parsed_modules: list[tuple[str, ast.AST, list[str]]],
-    *,
-    max_call_depth: int = 4,
-    max_nodes: int = 5000,
-    extra_sql_sinks: set[str] | None = None,
-    extra_path_sanitizers: set[str] | None = None,
-) -> list[Finding]:
-    """Run bounded inter-procedural taint analysis across parsed Python modules."""
-    sanitizers = set(_DEFAULT_SANITIZERS) | (extra_path_sanitizers or set())
-    sql_sinks = set(extra_sql_sinks or set())
-
-    # Step 1: Collect all function definitions
+) -> dict[str, _FuncInfo]:
     funcs: dict[str, _FuncInfo] = {}
     for rel_path, tree, lines in parsed_modules:
         imports = _extract_imports(tree)
@@ -308,11 +298,76 @@ def analyze_interprocedural_taint(
                     source_lines=lines,
                     imports=imports,
                 )
+    return funcs
 
-    if not funcs:
-        return []
 
-    # Step 2: Bounded iterative summary propagation (up to max_call_depth rounds)
+def _record_call_sink_flows(
+    fn: _FuncInfo,
+    stmt: ast.Call,
+    env: dict[str, set[int]],
+    funcs: dict[str, _FuncInfo],
+    sanitizers: set[str],
+    sql_sinks: set[str],
+    seen_flows: set[tuple[int, str, tuple[str, ...]]],
+    max_call_depth: int,
+) -> bool:
+    changed = False
+    direct = _direct_sink_kind(stmt, fn.imports, sql_sinks)
+    if direct is not None:
+        sink_kind, sink_name, target_arg = direct
+        for p_idx in _expr_taint_labels(target_arg, env, funcs, fn.imports, sanitizers):
+            key: tuple[int, str, tuple[str, ...]] = (p_idx, sink_kind, (fn.name, sink_name))
+            if key not in seen_flows:
+                seen_flows.add(key)
+                fn.sink_flows.append(
+                    _SinkFlow(
+                        param_index=p_idx,
+                        sink_kind=sink_kind,
+                        sink_name=sink_name,
+                        call_chain=(fn.name, sink_name),
+                        depth=1,
+                    )
+                )
+                changed = True
+
+    callee_name = _attr_chain(stmt.func).split(".")[-1]
+    if callee_name in funcs and callee_name != fn.name:
+        callee = funcs[callee_name]
+        for cflow in callee.sink_flows:
+            if cflow.depth >= max_call_depth or cflow.param_index >= len(stmt.args):
+                continue
+            arg_labels = _expr_taint_labels(
+                stmt.args[cflow.param_index],
+                env,
+                funcs,
+                fn.imports,
+                sanitizers,
+            )
+            for p_idx in arg_labels:
+                chain = (fn.name, *cflow.call_chain)
+                key = (p_idx, cflow.sink_kind, chain)
+                if key not in seen_flows:
+                    seen_flows.add(key)
+                    fn.sink_flows.append(
+                        _SinkFlow(
+                            param_index=p_idx,
+                            sink_kind=cflow.sink_kind,
+                            sink_name=cflow.sink_name,
+                            call_chain=chain,
+                            depth=cflow.depth + 1,
+                        )
+                    )
+                    changed = True
+    return changed
+
+
+def _propagate_taint_summaries(
+    funcs: dict[str, _FuncInfo],
+    sanitizers: set[str],
+    sql_sinks: set[str],
+    max_call_depth: int,
+    max_nodes: int,
+) -> None:
     nodes_visited = 0
     for _round in range(max_call_depth):
         changed = False
@@ -321,90 +376,114 @@ def analyze_interprocedural_taint(
             seen_flows: set[tuple[int, str, tuple[str, ...]]] = {
                 (sf.param_index, sf.sink_kind, sf.call_chain) for sf in fn.sink_flows
             }
-
             for stmt in ast.walk(fn.node):
                 nodes_visited += 1
                 if nodes_visited > max_nodes:
                     break
-
                 if isinstance(stmt, ast.Assign):
                     rhs_labels = _expr_taint_labels(stmt.value, env, funcs, fn.imports, sanitizers)
                     for target in stmt.targets:
                         if isinstance(target, ast.Name):
                             env[target.id] = rhs_labels
-
                 elif isinstance(stmt, ast.Return) and stmt.value is not None:
                     ret_labels = _expr_taint_labels(stmt.value, env, funcs, fn.imports, sanitizers)
                     if not ret_labels.issubset(fn.return_taint_params):
                         fn.return_taint_params |= ret_labels
                         changed = True
-
                 elif isinstance(stmt, ast.Call):
-                    # Direct sink inside fn
-                    direct = _direct_sink_kind(stmt, fn.imports, sql_sinks)
-                    if direct is not None:
-                        sink_kind, sink_name, target_arg = direct
-                        tainted_params = _expr_taint_labels(
-                            target_arg, env, funcs, fn.imports, sanitizers
-                        )
-                        for p_idx in tainted_params:
-                            key: tuple[int, str, tuple[str, ...]] = (p_idx, sink_kind, (fn.name, sink_name))
-                            if key not in seen_flows:
-                                seen_flows.add(key)
-                                fn.sink_flows.append(
-                                    _SinkFlow(
-                                        param_index=p_idx,
-                                        sink_kind=sink_kind,
-                                        sink_name=sink_name,
-                                        call_chain=(fn.name, sink_name),
-                                        depth=1,
-                                    )
-                                )
-                                changed = True
-
-                    # Transitive sink via callee
-                    callee_name = _attr_chain(stmt.func).split(".")[-1]
-                    if callee_name in funcs and callee_name != fn.name:
-                        callee = funcs[callee_name]
-                        for cflow in callee.sink_flows:
-                            if cflow.depth >= max_call_depth:
-                                continue
-                            if cflow.param_index < len(stmt.args):
-                                arg_labels = _expr_taint_labels(
-                                    stmt.args[cflow.param_index],
-                                    env,
-                                    funcs,
-                                    fn.imports,
-                                    sanitizers,
-                                )
-                                for p_idx in arg_labels:
-                                    chain = (fn.name, *cflow.call_chain)
-                                    key = (p_idx, cflow.sink_kind, chain)
-                                    if key not in seen_flows:
-                                        seen_flows.add(key)
-                                        fn.sink_flows.append(
-                                            _SinkFlow(
-                                                param_index=p_idx,
-                                                sink_kind=cflow.sink_kind,
-                                                sink_name=cflow.sink_name,
-                                                call_chain=chain,
-                                                depth=cflow.depth + 1,
-                                            )
-                                        )
-                                        changed = True
-
+                    if _record_call_sink_flows(
+                        fn, stmt, env, funcs, sanitizers, sql_sinks, seen_flows, max_call_depth
+                    ):
+                        changed = True
             if nodes_visited > max_nodes:
                 break
         if not changed or nodes_visited > max_nodes:
             break
 
-    # Step 3: Detect source -> cross-function sink flows
+
+def _build_taint_finding(
+    fn: _FuncInfo,
+    cflow: _SinkFlow,
+    stmt: ast.Call,
+    lineno: int,
+    funcs: dict[str, _FuncInfo],
+) -> Finding:
+    rule_id, title, cwe, severity, remediation = _SINK_META[cflow.sink_kind]
+    full_chain = " -> ".join([fn.name, *cflow.call_chain])
+    snippet = (
+        fn.source_lines[lineno - 1].strip()
+        if 1 <= lineno <= len(fn.source_lines)
+        else ""
+    )
+    src_line = getattr(stmt, "lineno", lineno)
+    flow_steps: list[FlowStep] = [
+        FlowStep(
+            path=fn.rel_path,
+            line=src_line,
+            message=f"Tainted input enters call chain in '{fn.name}'",
+        )
+    ]
+    for hop in cflow.call_chain[:-1]:
+        hop_fn = funcs.get(hop)
+        hop_path = hop_fn.rel_path if hop_fn else fn.rel_path
+        hop_line = getattr(hop_fn.node, "lineno", src_line) if hop_fn else src_line
+        flow_steps.append(
+            FlowStep(
+                path=hop_path,
+                line=hop_line,
+                message=f"Taint propagates through '{hop}()'",
+            )
+        )
+    if cflow.call_chain:
+        sink_callee = funcs.get(cflow.call_chain[-1])
+        sink_path = sink_callee.rel_path if sink_callee else fn.rel_path
+        sink_line = getattr(sink_callee.node, "lineno", src_line) if sink_callee else src_line
+        flow_steps.append(
+            FlowStep(
+                path=sink_path,
+                line=sink_line,
+                message=f"Taint reaches {cwe} sink '{cflow.sink_name}'",
+            )
+        )
+    fp = compute_fingerprint(rule_id, fn.rel_path, f"{fn.name}|{full_chain}")
+    return Finding(
+        rule_id=rule_id,
+        title=title,
+        cwe=[cwe],
+        engines=["sast"],
+        severity=severity,
+        confidence=0.91,
+        location=Location(
+            kind="source",
+            path=fn.rel_path,
+            start_line=lineno,
+            end_line=getattr(stmt, "end_lineno", lineno),
+            symbol=fn.name,
+        ),
+        evidence=[
+            Evidence(
+                engine="sast",
+                summary=f"Cross-function taint flow (depth {cflow.depth}): {full_chain}",
+                snippet=snippet,
+                trace=build_trace(flow_steps),
+            )
+        ],
+        remediation=Remediation(summary=remediation, rotate_first=False),
+        fingerprint=fp,
+    )
+
+
+def _detect_cross_function_flows(
+    funcs: dict[str, _FuncInfo],
+    sanitizers: set[str],
+    max_call_depth: int,
+) -> list[Finding]:
     findings: list[Finding] = []
     emitted_keys: set[tuple[str, int, str]] = set()
     source_sentinel = -1
 
     for fn in funcs.values():
-        env = {}
+        env: dict[str, set[int]] = {}
         for stmt in ast.walk(fn.node):
             if isinstance(stmt, ast.Assign):
                 rhs = _expr_taint_labels(
@@ -413,16 +492,13 @@ def analyze_interprocedural_taint(
                 for target in stmt.targets:
                     if isinstance(target, ast.Name):
                         env[target.id] = rhs
-
             elif isinstance(stmt, ast.Call):
                 callee_name = _attr_chain(stmt.func).split(".")[-1]
                 if callee_name not in funcs or callee_name == fn.name:
                     continue
                 callee = funcs[callee_name]
                 for cflow in callee.sink_flows:
-                    if cflow.depth > max_call_depth:
-                        continue
-                    if cflow.param_index >= len(stmt.args):
+                    if cflow.depth > max_call_depth or cflow.param_index >= len(stmt.args):
                         continue
                     arg_labels = _expr_taint_labels(
                         stmt.args[cflow.param_index],
@@ -434,77 +510,28 @@ def analyze_interprocedural_taint(
                     )
                     if source_sentinel not in arg_labels:
                         continue
-
                     lineno = getattr(stmt, "lineno", 1)
                     dedupe_key = (fn.rel_path, lineno, cflow.sink_kind)
                     if dedupe_key in emitted_keys:
                         continue
                     emitted_keys.add(dedupe_key)
-
-                    rule_id, title, cwe, severity, remediation = _SINK_META[cflow.sink_kind]
-                    full_chain = " -> ".join([fn.name, *cflow.call_chain])
-                    snippet = (
-                        fn.source_lines[lineno - 1].strip()
-                        if 1 <= lineno <= len(fn.source_lines)
-                        else ""
-                    )
-                    src_line = getattr(stmt, "lineno", lineno)
-                    flow_steps: list[FlowStep] = [
-                        FlowStep(
-                            path=fn.rel_path,
-                            line=src_line,
-                            message=f"Tainted input enters call chain in '{fn.name}'",
-                        )
-                    ]
-                    for hop in cflow.call_chain[:-1]:
-                        hop_fn = funcs.get(hop)
-                        hop_path = hop_fn.rel_path if hop_fn else fn.rel_path
-                        hop_line = getattr(hop_fn.node, "lineno", src_line) if hop_fn else src_line
-                        flow_steps.append(
-                            FlowStep(
-                                path=hop_path,
-                                line=hop_line,
-                                message=f"Taint propagates through '{hop}()'",
-                            )
-                        )
-                    if cflow.call_chain:
-                        sink_callee = funcs.get(cflow.call_chain[-1])
-                        sink_path = sink_callee.rel_path if sink_callee else fn.rel_path
-                        sink_line = getattr(sink_callee.node, "lineno", src_line) if sink_callee else src_line
-                        flow_steps.append(
-                            FlowStep(
-                                path=sink_path,
-                                line=sink_line,
-                                message=f"Taint reaches {cwe} sink '{cflow.sink_name}'",
-                            )
-                        )
-                    fp = compute_fingerprint(rule_id, fn.rel_path, f"{fn.name}|{full_chain}")
-                    findings.append(
-                        Finding(
-                            rule_id=rule_id,
-                            title=title,
-                            cwe=[cwe],
-                            engines=["sast"],
-                            severity=severity,
-                            confidence=0.91,
-                            location=Location(
-                                kind="source",
-                                path=fn.rel_path,
-                                start_line=lineno,
-                                end_line=getattr(stmt, "end_lineno", lineno),
-                                symbol=fn.name,
-                            ),
-                            evidence=[
-                                Evidence(
-                                    engine="sast",
-                                    summary=f"Cross-function taint flow (depth {cflow.depth}): {full_chain}",
-                                    snippet=snippet,
-                                    trace=build_trace(flow_steps),
-                                )
-                            ],
-                            remediation=Remediation(summary=remediation, rotate_first=False),
-                            fingerprint=fp,
-                        )
-                    )
-
+                    findings.append(_build_taint_finding(fn, cflow, stmt, lineno, funcs))
     return findings
+
+
+def analyze_interprocedural_taint(
+    parsed_modules: list[tuple[str, ast.AST, list[str]]],
+    *,
+    max_call_depth: int = 4,
+    max_nodes: int = 5000,
+    extra_sql_sinks: set[str] | None = None,
+    extra_path_sanitizers: set[str] | None = None,
+) -> list[Finding]:
+    """Run bounded inter-procedural taint analysis across parsed Python modules."""
+    sanitizers = set(_DEFAULT_SANITIZERS) | (extra_path_sanitizers or set())
+    sql_sinks = set(extra_sql_sinks or set())
+    funcs = _collect_taint_functions(parsed_modules)
+    if not funcs:
+        return []
+    _propagate_taint_summaries(funcs, sanitizers, sql_sinks, max_call_depth, max_nodes)
+    return _detect_cross_function_flows(funcs, sanitizers, max_call_depth)

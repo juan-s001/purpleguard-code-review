@@ -317,38 +317,13 @@ class DASTEngine(SecurityEngine):
     status = EngineStatus.READY
     description = "Safe, non-destructive runtime probes (headers, CORS, cookies, exposures, GraphQL, PII, canary reflection; localhost-only by default)"
 
-    def run(self, context: ScanContext) -> EngineResult:
-        if not context.dast_target_url:
-            return EngineResult(
-                engine_id=self.engine_id,
-                status=self.status,
-                findings=[],
-                notes=["DAST skipped: no --dast-url target specified (SAST findings preserved)."],
-            )
-
-        # Guardrail REQ-GRD-007: localhost-only unless explicitly allowlisted
-        validate_dast_target(
-            context.dast_target_url,
-            allow_remote=context.dast_allow_remote,
-        )
-
-        base_url = context.dast_target_url.rstrip("/")
-        parsed = urlparse(base_url)
-        client = _SafeHTTPClient(max_requests=context.dast_max_requests)
+    def _probe_baseline_headers_and_cookies(
+        self,
+        base_url: str,
+        scheme: str,
+        root_resp: _HTTPResp,
+    ) -> list[Finding]:
         findings: list[Finding] = []
-        notes: list[str] = []
-
-        # 1. Baseline GET on root
-        root_resp = client.request(base_url + "/")
-        if root_resp is None:
-            return EngineResult(
-                engine_id=self.engine_id,
-                status=self.status,
-                findings=[],
-                errors=[f"DAST could not reach {base_url}; static findings preserved."],
-            )
-
-        # 1a. Security headers
         for hdr_name, rule_id, title, sev in _REQUIRED_HEADERS:
             if hdr_name not in root_resp.headers:
                 findings.append(
@@ -364,7 +339,7 @@ class DASTEngine(SecurityEngine):
                     )
                 )
 
-        if parsed.scheme == "https" and "strict-transport-security" not in root_resp.headers:
+        if scheme == "https" and "strict-transport-security" not in root_resp.headers:
             findings.append(
                 _make_dast_finding(
                     rule_id="dast.missing-hsts",
@@ -378,7 +353,6 @@ class DASTEngine(SecurityEngine):
                 )
             )
 
-        # 1b. Server/technology banner disclosure
         for banner_hdr in ("x-powered-by",):
             if banner_hdr in root_resp.headers:
                 findings.append(
@@ -394,7 +368,6 @@ class DASTEngine(SecurityEngine):
                     )
                 )
 
-        # 1c. Cookie security flags
         for k, v in root_resp.raw_headers:
             if k.lower() != "set-cookie":
                 continue
@@ -405,7 +378,7 @@ class DASTEngine(SecurityEngine):
                 missing_flags.append("HttpOnly")
             if "samesite" not in lower_v:
                 missing_flags.append("SameSite")
-            if parsed.scheme == "https" and "secure" not in lower_v:
+            if scheme == "https" and "secure" not in lower_v:
                 missing_flags.append("Secure")
             if missing_flags:
                 findings.append(
@@ -421,8 +394,14 @@ class DASTEngine(SecurityEngine):
                         remediation="Set HttpOnly, Secure, and SameSite=Lax/Strict on session and auth cookies.",
                     )
                 )
+        return findings
 
-        # 2. CORS misconfiguration probe (untrusted Origin reflection or wildcard + credentials)
+    def _probe_cors_and_trace(
+        self,
+        client: _SafeHTTPClient,
+        base_url: str,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
         probe_origin = "https://untrusted.purpleguard.invalid"
         cors_resp = client.request(base_url + "/", headers={"Origin": probe_origin})
         if cors_resp is not None:
@@ -442,7 +421,6 @@ class DASTEngine(SecurityEngine):
                     )
                 )
 
-        # 3. Dangerous HTTP TRACE method probe
         trace_resp = client.request(base_url + "/", method="TRACE")
         if trace_resp is not None and trace_resp.status == 200:
             findings.append(
@@ -457,8 +435,14 @@ class DASTEngine(SecurityEngine):
                     remediation="Disable the HTTP TRACE method on the web server/load balancer.",
                 )
             )
+        return findings
 
-        # 4. Sensitive file/metadata exposure checks
+    def _probe_exposures_and_graphql(
+        self,
+        client: _SafeHTTPClient,
+        base_url: str,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
         for sens_path, rule_id, title, body_re, sev in _SENSITIVE_PATHS:
             resp = client.request(urljoin(base_url + "/", sens_path.lstrip("/")))
             if resp is not None and resp.status == 200 and body_re.search(resp.body):
@@ -475,7 +459,6 @@ class DASTEngine(SecurityEngine):
                     )
                 )
 
-        # 5. GraphQL introspection check (read-only)
         gql_body = json.dumps({"query": "{ __schema { queryType { name } } }"}).encode("utf-8")
         gql_resp = client.request(
             base_url + "/graphql",
@@ -496,155 +479,216 @@ class DASTEngine(SecurityEngine):
                     remediation="Disable GraphQL introspection in production environments.",
                 )
             )
+        return findings
 
-        # 6. Inspect discovered routes + root for stack traces, PII leakage, and benign canary reflection
+    @staticmethod
+    def _bool_sig(resp: _HTTPResp) -> tuple[int, str]:
+        return (resp.status, re.sub(r"\d+", "<N>", resp.body))
+
+    def _probe_route_sqli(
+        self,
+        client: _SafeHTTPClient,
+        base_url: str,
+        route: DiscoveredRoute,
+        param_name: str,
+        resp: _HTTPResp,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        error_sqli_found = False
+        if not _SQL_ERROR_RE.search(resp.body):
+            sqli_url = f"{base_url}{route.path}?{urlencode({param_name: _SQLI_PROBE_VALUE})}"
+            sqli_resp = client.request(sqli_url)
+            if sqli_resp is not None:
+                m_err = _SQL_ERROR_RE.search(sqli_resp.body)
+                if m_err:
+                    error_sqli_found = True
+                    err_sig = m_err.group(0)[:80]
+                    findings.append(
+                        _make_dast_finding(
+                            rule_id="dast.cwe-089.sql-error-probe",
+                            title=f"Error-based SQL Injection indicator on {route.path} ({param_name})",
+                            cwe="CWE-89",
+                            severity=Severity.HIGH,
+                            confidence=0.89,
+                            endpoint=f"GET {route.path}",
+                            parameter=param_name,
+                            source_path=route.source_file,
+                            summary=(
+                                f"Benign syntax-quote probe on '{param_name}' triggered a database error "
+                                f"signature ({err_sig!r}) absent from the baseline response."
+                            ),
+                            snippet=f"GET {route.path}?{urlencode({param_name: _SQLI_PROBE_VALUE})} -> HTTP {sqli_resp.status}",
+                            remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
+                        )
+                    )
+
+        # Safe, non-destructive boolean differential SQLi probe (1 vs 1 AND 1=1 vs 1 AND 1=2)
+        # Uses digit/timestamp-normalized signatures plus a 2nd confirmation round so noisy routes do not flake.
+        if error_sqli_found or route.path == "/":
+            return findings
+        base_num_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1'})}")
+        true_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=1'})}")
+        false_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=2'})}")
+        if base_num_resp is None or true_resp is None or false_resp is None:
+            return findings
+        base_sig = self._bool_sig(base_num_resp)
+        true_sig = self._bool_sig(true_resp)
+        false_sig = self._bool_sig(false_resp)
+        if base_sig == true_sig and true_sig != false_sig:
+            true_resp2 = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=1'})}")
+            false_resp2 = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=2'})}")
+            if (
+                true_resp2 is not None
+                and false_resp2 is not None
+                and self._bool_sig(true_resp2) == true_sig
+                and self._bool_sig(false_resp2) == false_sig
+            ):
+                findings.append(
+                    _make_dast_finding(
+                        rule_id="dast.cwe-089.sql-boolean-probe",
+                        title=f"Boolean-based SQL Injection differential on {route.path} ({param_name})",
+                        cwe="CWE-89",
+                        severity=Severity.HIGH,
+                        confidence=0.88,
+                        endpoint=f"GET {route.path}",
+                        parameter=param_name,
+                        source_path=route.source_file,
+                        summary=(
+                            f"Parameter '{param_name}' consistently returned baseline-matching response for '1 AND 1=1' "
+                            f"(HTTP {true_resp.status}, {len(true_resp.body)}B) and diverged for '1 AND 1=2' "
+                            f"(HTTP {false_resp.status}, {len(false_resp.body)}B) across two rounds."
+                        ),
+                        snippet=f"GET {route.path}?{param_name}=1+AND+1=1 ({true_resp.status}/{len(true_resp.body)}B) vs 1+AND+1=2 ({false_resp.status}/{len(false_resp.body)}B)",
+                        remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
+                    )
+                )
+        return findings
+
+    def _probe_route(
+        self,
+        client: _SafeHTTPClient,
+        base_url: str,
+        route: DiscoveredRoute,
+        run_canary: str,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
+        param_name = route.query_param or "q"
+        probe_url = f"{base_url}{route.path}?{urlencode({param_name: run_canary})}"
+        resp = client.request(probe_url)
+        if resp is None:
+            return findings
+
+        if _STACK_TRACE_RE.search(resp.body):
+            findings.append(
+                _make_dast_finding(
+                    rule_id="dast.stack-trace-disclosure",
+                    title="Application stack trace leaked in HTTP response",
+                    cwe="CWE-209",
+                    severity=Severity.MEDIUM,
+                    confidence=0.92,
+                    endpoint=f"GET {route.path}",
+                    source_path=route.source_file,
+                    summary=f"GET {route.path} returned raw exception/stack-trace output.",
+                    remediation="Disable debug error pages in production and return generic error responses.",
+                )
+            )
+
+        ssn_match = _SSN_RE.search(resp.body)
+        if ssn_match:
+            redacted = redact_secret(ssn_match.group(1))
+            findings.append(
+                _make_dast_finding(
+                    rule_id="dast.pii-exposure",
+                    title="Unmasked PII (SSN pattern) exposed in API response",
+                    cwe="CWE-359",
+                    severity=Severity.HIGH,
+                    confidence=0.88,
+                    endpoint=f"GET {route.path}",
+                    source_path=route.source_file,
+                    summary=f"API response from GET {route.path} contained an unmasked SSN-like value ({redacted}).",
+                    remediation="Remove or mask PII fields from API responses and enforce field-level authorization.",
+                )
+            )
+
+        ctype = resp.headers.get("content-type", "").lower()
+        if "text/html" in ctype and run_canary in resp.body:
+            xss_probe = f"<{run_canary}>"
+            xss_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: xss_probe})}")
+            if xss_resp is not None and xss_probe in xss_resp.body:
+                findings.append(
+                    _make_dast_finding(
+                        rule_id="dast.reflected-input-html",
+                        title="Unescaped query parameter reflected in HTML response",
+                        cwe="CWE-79",
+                        severity=Severity.HIGH,
+                        confidence=0.90,
+                        endpoint=f"GET {route.path}",
+                        parameter=param_name,
+                        source_path=route.source_file,
+                        summary=f"Benign probe '{xss_probe}' in parameter '{param_name}' was reflected unescaped in text/html response.",
+                        snippet=f"GET {route.path}?{urlencode({param_name: xss_probe})} -> reflected verbatim",
+                        remediation="Contextually HTML-escape all user-controlled values and enforce a strict CSP.",
+                    )
+                )
+
+        findings.extend(self._probe_route_sqli(client, base_url, route, param_name, resp))
+        return findings
+
+    def _probe_discovered_routes(
+        self,
+        client: _SafeHTTPClient,
+        base_url: str,
+        context: ScanContext,
+    ) -> list[Finding]:
+        findings: list[Finding] = []
         run_canary = f"pgc{secrets.token_hex(4)}"
         routes = discover_api_routes(context.target, context.files)
         probe_routes = [DiscoveredRoute(path="/", query_param="q")] + routes[:10]
         checked_paths: set[str] = set()
-
         for route in probe_routes:
             if route.path in checked_paths:
                 continue
             checked_paths.add(route.path)
+            findings.extend(self._probe_route(client, base_url, route, run_canary))
+        return findings
 
-            param_name = route.query_param or "q"
-            probe_url = f"{base_url}{route.path}?{urlencode({param_name: run_canary})}"
-            resp = client.request(probe_url)
-            if resp is None:
-                continue
+    def run(self, context: ScanContext) -> EngineResult:
+        if not context.dast_target_url:
+            return EngineResult(
+                engine_id=self.engine_id,
+                status=self.status,
+                findings=[],
+                notes=["DAST skipped: no --dast-url target specified (SAST findings preserved)."],
+            )
 
-            # Stack trace disclosure
-            if _STACK_TRACE_RE.search(resp.body):
-                findings.append(
-                    _make_dast_finding(
-                        rule_id="dast.stack-trace-disclosure",
-                        title="Application stack trace leaked in HTTP response",
-                        cwe="CWE-209",
-                        severity=Severity.MEDIUM,
-                        confidence=0.92,
-                        endpoint=f"GET {route.path}",
-                        source_path=route.source_file,
-                        summary=f"GET {route.path} returned raw exception/stack-trace output.",
-                        remediation="Disable debug error pages in production and return generic error responses.",
-                    )
-                )
-
-            # PII (SSN) leakage in response (redacted immediately!)
-            ssn_match = _SSN_RE.search(resp.body)
-            if ssn_match:
-                redacted = redact_secret(ssn_match.group(1))
-                findings.append(
-                    _make_dast_finding(
-                        rule_id="dast.pii-exposure",
-                        title="Unmasked PII (SSN pattern) exposed in API response",
-                        cwe="CWE-359",
-                        severity=Severity.HIGH,
-                        confidence=0.88,
-                        endpoint=f"GET {route.path}",
-                        source_path=route.source_file,
-                        summary=f"API response from GET {route.path} contained an unmasked SSN-like value ({redacted}).",
-                        remediation="Remove or mask PII fields from API responses and enforce field-level authorization.",
-                    )
-                )
-
-            # Benign canary reflection in HTML response (verify angle-bracket escaping before flagging HIGH)
-            ctype = resp.headers.get("content-type", "").lower()
-            if "text/html" in ctype and run_canary in resp.body:
-                xss_probe = f"<{run_canary}>"
-                xss_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: xss_probe})}")
-                if xss_resp is not None and xss_probe in xss_resp.body:
-                    findings.append(
-                        _make_dast_finding(
-                            rule_id="dast.reflected-input-html",
-                            title="Unescaped query parameter reflected in HTML response",
-                            cwe="CWE-79",
-                            severity=Severity.HIGH,
-                            confidence=0.90,
-                            endpoint=f"GET {route.path}",
-                            parameter=param_name,
-                            source_path=route.source_file,
-                            summary=f"Benign probe '{xss_probe}' in parameter '{param_name}' was reflected unescaped in text/html response.",
-                            snippet=f"GET {route.path}?{urlencode({param_name: xss_probe})} -> reflected verbatim",
-                            remediation="Contextually HTML-escape all user-controlled values and enforce a strict CSP.",
-                        )
-                    )
-
-            # Safe, non-destructive error-based SQLi probe (single-quote syntax canary; read-only GET)
-            error_sqli_found = False
-            if not _SQL_ERROR_RE.search(resp.body):
-                sqli_url = f"{base_url}{route.path}?{urlencode({param_name: _SQLI_PROBE_VALUE})}"
-                sqli_resp = client.request(sqli_url)
-                if sqli_resp is not None:
-                    m_err = _SQL_ERROR_RE.search(sqli_resp.body)
-                    if m_err:
-                        error_sqli_found = True
-                        err_sig = m_err.group(0)[:80]
-                        findings.append(
-                            _make_dast_finding(
-                                rule_id="dast.cwe-089.sql-error-probe",
-                                title=f"Error-based SQL Injection indicator on {route.path} ({param_name})",
-                                cwe="CWE-89",
-                                severity=Severity.HIGH,
-                                confidence=0.89,
-                                endpoint=f"GET {route.path}",
-                                parameter=param_name,
-                                source_path=route.source_file,
-                                summary=(
-                                    f"Benign syntax-quote probe on '{param_name}' triggered a database error "
-                                    f"signature ({err_sig!r}) absent from the baseline response."
-                                ),
-                                snippet=f"GET {route.path}?{urlencode({param_name: _SQLI_PROBE_VALUE})} -> HTTP {sqli_resp.status}",
-                                remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
-                            )
-                        )
-
-            # Safe, non-destructive boolean differential SQLi probe (1 vs 1 AND 1=1 vs 1 AND 1=2)
-            # Uses digit/timestamp-normalized signatures plus a 2nd confirmation round so noisy routes do not flake.
-            if not error_sqli_found and route.path != "/":
-                def _bool_sig(r: _HTTPResp) -> tuple[int, str]:
-                    norm = re.sub(r"\d+", "<N>", r.body)
-                    return (r.status, norm)
-
-                base_num_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1'})}")
-                true_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=1'})}")
-                false_resp = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=2'})}")
-                if base_num_resp is not None and true_resp is not None and false_resp is not None:
-                    base_sig = _bool_sig(base_num_resp)
-                    true_sig = _bool_sig(true_resp)
-                    false_sig = _bool_sig(false_resp)
-                    if base_sig == true_sig and true_sig != false_sig:
-                        true_resp2 = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=1'})}")
-                        false_resp2 = client.request(f"{base_url}{route.path}?{urlencode({param_name: '1 AND 1=2'})}")
-                        if (
-                            true_resp2 is not None
-                            and false_resp2 is not None
-                            and _bool_sig(true_resp2) == true_sig
-                            and _bool_sig(false_resp2) == false_sig
-                        ):
-                            findings.append(
-                                _make_dast_finding(
-                                    rule_id="dast.cwe-089.sql-boolean-probe",
-                                    title=f"Boolean-based SQL Injection differential on {route.path} ({param_name})",
-                                    cwe="CWE-89",
-                                    severity=Severity.HIGH,
-                                    confidence=0.88,
-                                    endpoint=f"GET {route.path}",
-                                    parameter=param_name,
-                                    source_path=route.source_file,
-                                    summary=(
-                                        f"Parameter '{param_name}' consistently returned baseline-matching response for '1 AND 1=1' "
-                                        f"(HTTP {true_resp.status}, {len(true_resp.body)}B) and diverged for '1 AND 1=2' "
-                                        f"(HTTP {false_resp.status}, {len(false_resp.body)}B) across two rounds."
-                                    ),
-                                    snippet=f"GET {route.path}?{param_name}=1+AND+1=1 ({true_resp.status}/{len(true_resp.body)}B) vs 1+AND+1=2 ({false_resp.status}/{len(false_resp.body)}B)",
-                                    remediation="Use parameterized queries (bind variables) instead of string concatenation or interpolation.",
-                                )
-                            )
-
-        notes.append(
-            f"DAST completed {client.requests_sent}/{client.max_requests} non-destructive probe(s) against {base_url}."
+        # Guardrail REQ-GRD-007: localhost-only unless explicitly allowlisted
+        validate_dast_target(
+            context.dast_target_url,
+            allow_remote=context.dast_allow_remote,
         )
+
+        base_url = context.dast_target_url.rstrip("/")
+        parsed = urlparse(base_url)
+        client = _SafeHTTPClient(max_requests=context.dast_max_requests)
+
+        root_resp = client.request(base_url + "/")
+        if root_resp is None:
+            return EngineResult(
+                engine_id=self.engine_id,
+                status=self.status,
+                findings=[],
+                errors=[f"DAST could not reach {base_url}; static findings preserved."],
+            )
+
+        findings: list[Finding] = []
+        findings.extend(self._probe_baseline_headers_and_cookies(base_url, parsed.scheme, root_resp))
+        findings.extend(self._probe_cors_and_trace(client, base_url))
+        findings.extend(self._probe_exposures_and_graphql(client, base_url))
+        findings.extend(self._probe_discovered_routes(client, base_url, context))
+
+        notes = [
+            f"DAST completed {client.requests_sent}/{client.max_requests} non-destructive probe(s) against {base_url}."
+        ]
         return EngineResult(
             engine_id=self.engine_id,
             status=self.status,

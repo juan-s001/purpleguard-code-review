@@ -855,483 +855,529 @@ class _CppAnalyzer:
         self._analyze_unsafe_apis_and_format(fn)
 
     # --- Analyzer 1b/2b: OOB Array Index (CWE-121), Struct-Field Overrun (CWE-122), Unguarded Arithmetic Overflow (CWE-190) ---
-    def _analyze_oob_index_overrun_and_int_overflow(self, fn: CppFunction) -> None:
-        _MAX_CONSTS = {
-            "CHAR_MAX", "SCHAR_MAX", "UCHAR_MAX", "SHRT_MAX", "USHRT_MAX",
-            "INT_MAX", "UINT_MAX", "LONG_MAX", "ULONG_MAX", "INT64_MAX",
-            "LLONG_MAX", "ULLONG_MAX", "SIZE_MAX", "SSIZE_MAX",
-        }
-        _INT_SOURCE_FUNCS = {"atoi", "atol", "atoll", "strtol", "strtoul", "rand", "RAND32", "RAND64"}
-        _SCAN_FUNCS = {"fscanf", "scanf", "sscanf"}
+    _OOB_MAX_CONSTS = frozenset({
+        "CHAR_MAX", "SCHAR_MAX", "UCHAR_MAX", "SHRT_MAX", "USHRT_MAX",
+        "INT_MAX", "UINT_MAX", "LONG_MAX", "ULONG_MAX", "INT64_MAX",
+        "LLONG_MAX", "ULLONG_MAX", "SIZE_MAX", "SSIZE_MAX",
+    })
+    _OOB_INT_SOURCE_FUNCS = frozenset({"atoi", "atol", "atoll", "strtol", "strtoul", "rand", "RAND32", "RAND64"})
+    _OOB_SCAN_FUNCS = frozenset({"fscanf", "scanf", "sscanf"})
 
-        stack_arrays: dict[str, tuple[int, int]] = {}
-        heap_arrays: dict[str, tuple[int, int]] = {}
-        const_ints: dict[str, tuple[int, int]] = {}
-        untrusted_ints: dict[str, int] = {}
-        max_bound_ints: dict[str, tuple[int, str]] = {}
-        upper_bounded: set[str] = set()
-        overflow_guarded: set[str] = set()
+    def _oob_handle_if(
+        self,
+        fn: CppFunction,
+        st: IfStmt,
+        ctx: dict[str, Any],
+    ) -> None:
+        cond_val = _eval_const_cond(st.cond_text)
+        if cond_val is True:
+            self._walk_oob_stmts(fn, st.then_body, ctx)
+            return
+        if cond_val is False:
+            if st.else_body:
+                self._walk_oob_stmts(fn, st.else_body, ctx)
+            return
 
-        def walk(stmts: list[Any]) -> None:
-            for st in stmts:
-                if isinstance(st, BlockStmt):
-                    walk(st.stmts)
-                elif isinstance(st, IfStmt):
-                    cond_val = _eval_const_cond(st.cond_text)
-                    if cond_val is True:
-                        walk(st.then_body)
-                        continue
-                    if cond_val is False:
-                        if st.else_body:
-                            walk(st.else_body)
-                        continue
+        cond = st.cond_text
+        cond_ids = _idents_in(st.cond_tokens)
+        upper_bounded: set[str] = ctx["upper_bounded"]
+        overflow_guarded: set[str] = ctx["overflow_guarded"]
+        has_upper_guard = bool(
+            re.search(r"[A-Za-z_]\w*\s*(?:<|<=)\s*\(?\s*(?:[0-9]+|[A-Za-z_]\w*)", cond)
+            or re.search(r"(?:[0-9]+|[A-Za-z_]\w*)\s*\)?\s*(?:>|>=)\s*[A-Za-z_]\w*", cond)
+        )
+        has_overflow_guard = bool(
+            _OVERFLOW_GUARD_PAT.search(cond)
+            or any(mc in cond_ids for mc in self._OOB_MAX_CONSTS)
+            or re.search(r"\b(?:sqrt|abs|labs|llabs|fabs)\s*\(", cond)
+            or re.search(r"(?:<|<=)\s*\([^)]*(?:MAX|MIN)[^)]*\)", cond)
+        )
+        has_early_exit_bound = bool(
+            re.search(r"[A-Za-z_]\w*\s*(?:>|>=)\s*\(?\s*(?:[0-9]+|[A-Za-z_]\w*)", cond)
+            and _branch_always_exits(st.then_body)
+        )
+        if has_early_exit_bound:
+            upper_bounded.update(cond_ids)
+            overflow_guarded.update(cond_ids)
+        if has_upper_guard or has_overflow_guard:
+            saved_ub = set(upper_bounded)
+            saved_og = set(overflow_guarded)
+            if has_upper_guard:
+                upper_bounded.update(cond_ids)
+            if has_overflow_guard:
+                overflow_guarded.update(cond_ids)
+            self._walk_oob_stmts(fn, st.then_body, ctx)
+            upper_bounded.clear()
+            upper_bounded.update(saved_ub)
+            overflow_guarded.clear()
+            overflow_guarded.update(saved_og)
+            if st.else_body:
+                self._walk_oob_stmts(fn, st.else_body, ctx)
+            return
+        self._walk_oob_stmts(fn, st.then_body, ctx)
+        if st.else_body:
+            self._walk_oob_stmts(fn, st.else_body, ctx)
 
-                    cond = st.cond_text
-                    cond_ids = _idents_in(st.cond_tokens)
-                    has_upper_guard = bool(
-                        re.search(r"[A-Za-z_]\w*\s*(?:<|<=)\s*\(?\s*(?:[0-9]+|[A-Za-z_]\w*)", cond)
-                        or re.search(r"(?:[0-9]+|[A-Za-z_]\w*)\s*\)?\s*(?:>|>=)\s*[A-Za-z_]\w*", cond)
-                    )
-                    has_overflow_guard = bool(
-                        _OVERFLOW_GUARD_PAT.search(cond)
-                        or any(mc in cond_ids for mc in _MAX_CONSTS)
-                        or re.search(r"\b(?:sqrt|abs|labs|llabs|fabs)\s*\(", cond)
-                        or re.search(r"(?:<|<=)\s*\([^)]*(?:MAX|MIN)[^)]*\)", cond)
-                    )
-                    has_early_exit_bound = bool(
-                        re.search(r"[A-Za-z_]\w*\s*(?:>|>=)\s*\(?\s*(?:[0-9]+|[A-Za-z_]\w*)", cond)
-                        and _branch_always_exits(st.then_body)
-                    )
-                    if has_early_exit_bound:
-                        upper_bounded.update(cond_ids)
-                        overflow_guarded.update(cond_ids)
-                    if has_upper_guard or has_overflow_guard:
-                        saved_ub = set(upper_bounded)
-                        saved_og = set(overflow_guarded)
-                        if has_upper_guard:
-                            upper_bounded.update(cond_ids)
-                        if has_overflow_guard:
-                            overflow_guarded.update(cond_ids)
-                        walk(st.then_body)
-                        upper_bounded.clear()
-                        upper_bounded.update(saved_ub)
-                        overflow_guarded.clear()
-                        overflow_guarded.update(saved_og)
-                        if st.else_body:
-                            walk(st.else_body)
-                        continue
-                    walk(st.then_body)
-                    if st.else_body:
-                        walk(st.else_body)
-                elif isinstance(st, LoopStmt):
-                    walk(st.body)
-                elif isinstance(st, SimpleStmt):
-                    # 1. Track stack array declarations: `int buffer[10]`, `char buf[64]`
-                    m_arr = re.search(
-                        r"\b(?:char|unsigned\s+char|signed\s+char|uint8_t|int8_t|byte|int|short|long|int64_t|size_t)\s+([A-Za-z_]\w*)\s*\[\s*([A-Za-z0-9_]+)\s*\]",
-                        st.text,
-                    )
-                    if m_arr:
-                        arr_name, sz_raw = m_arr.group(1), m_arr.group(2)
-                        sz_val = int(sz_raw, 0) if sz_raw.isdigit() else self.macros.get(sz_raw)
-                        if sz_val is not None and sz_val > 0:
-                            stack_arrays[arr_name] = (st.line, sz_val)
+    def _oob_track_arrays(self, st: SimpleStmt, ctx: dict[str, Any]) -> None:
+        stack_arrays: dict[str, tuple[int, int]] = ctx["stack_arrays"]
+        heap_arrays: dict[str, tuple[int, int]] = ctx["heap_arrays"]
+        m_arr = re.search(
+            r"\b(?:char|unsigned\s+char|signed\s+char|uint8_t|int8_t|byte|int|short|long|int64_t|size_t)\s+([A-Za-z_]\w*)\s*\[\s*([A-Za-z0-9_]+)\s*\]",
+            st.text,
+        )
+        if m_arr:
+            arr_name, sz_raw = m_arr.group(1), m_arr.group(2)
+            sz_val = int(sz_raw, 0) if sz_raw.isdigit() else self.macros.get(sz_raw)
+            if sz_val is not None and sz_val > 0:
+                stack_arrays[arr_name] = (st.line, sz_val)
 
-                    # 1b. Track heap array allocations: `int *buffer = new int[10]` or `malloc(10 * sizeof(int))`
-                    m_new_arr = re.search(
-                        r"\b([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_][\w:]*\s*\[\s*([A-Za-z0-9_]+)\s*\]",
-                        st.text,
-                    )
-                    if m_new_arr:
-                        arr_name, sz_raw = m_new_arr.group(1), m_new_arr.group(2)
-                        sz_val = int(sz_raw, 0) if sz_raw.isdigit() else self.macros.get(sz_raw)
-                        if sz_val is not None and sz_val > 0:
-                            heap_arrays[arr_name] = (st.line, sz_val)
-                    else:
-                        m_malloc_arr = re.search(
-                            r"\b([A-Za-z_]\w*)\s*=\s*(?:\([^)]+\)\s*)?(?:malloc|calloc)\s*\(\s*(\d+)\s*(?:\*|,\s*)sizeof\b",
-                            st.text,
+        m_new_arr = re.search(
+            r"\b([A-Za-z_]\w*)\s*=\s*new\s+[A-Za-z_][\w:]*\s*\[\s*([A-Za-z0-9_]+)\s*\]",
+            st.text,
+        )
+        if m_new_arr:
+            arr_name, sz_raw = m_new_arr.group(1), m_new_arr.group(2)
+            sz_val = int(sz_raw, 0) if sz_raw.isdigit() else self.macros.get(sz_raw)
+            if sz_val is not None and sz_val > 0:
+                heap_arrays[arr_name] = (st.line, sz_val)
+            return
+
+        m_malloc_arr = re.search(
+            r"\b([A-Za-z_]\w*)\s*=\s*(?:\([^)]+\)\s*)?(?:malloc|calloc)\s*\(\s*(\d+)\s*(?:\*|,\s*)sizeof\b",
+            st.text,
+        )
+        if m_malloc_arr:
+            arr_name, sz_val = m_malloc_arr.group(1), int(m_malloc_arr.group(2), 0)
+            if sz_val > 0:
+                heap_arrays[arr_name] = (st.line, sz_val)
+
+    def _oob_check_calls(self, fn: CppFunction, st: SimpleStmt, ctx: dict[str, Any]) -> None:
+        const_ints: dict[str, tuple[int, int]] = ctx["const_ints"]
+        untrusted_ints: dict[str, int] = ctx["untrusted_ints"]
+        for fname, args, cline in _extract_calls(st.tokens):
+            if fname in self._OOB_SCAN_FUNCS:
+                for arg in args[1:]:
+                    for i_t, t in enumerate(arg):
+                        if t.value == "&" and i_t + 1 < len(arg) and arg[i_t + 1].kind == "IDENT":
+                            v = arg[i_t + 1].value
+                            untrusted_ints[v] = cline
+                            const_ints.pop(v, None)
+            if fname in ("memcpy", "memmove") and len(args) >= 3:
+                dst_txt = _tokens_to_text(args[0]).strip()
+                sz_txt = _tokens_to_text(args[2]).strip()
+                m_field = re.match(r"^([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)$", dst_txt)
+                if m_field:
+                    base_ptr, field_name = m_field.group(1), m_field.group(2)
+                    if re.search(rf"\bsizeof\s*\(\s*\*\s*{re.escape(base_ptr)}\s*\)", sz_txt):
+                        self._emit(
+                            rule_id="sast.cpp.cwe-122.struct-field-overrun",
+                            title=f"Heap/struct field overrun in {fname}('{base_ptr}->{field_name}') using sizeof(*{base_ptr})",
+                            cwes=["CWE-122", "CWE-787"],
+                            severity=Severity.CRITICAL,
+                            confidence=0.96,
+                            lineno=cline,
+                            symbol=fn.name,
+                            summary=f"{fname}() copies sizeof(*{base_ptr}) (full struct size) into member '{base_ptr}->{field_name}', overwriting adjacent fields.",
+                            remediation=f"Bound the copy with sizeof({base_ptr}->{field_name}) instead of sizeof(*{base_ptr}).",
+                            trace=[
+                                (cline, f"{fname}({base_ptr}->{field_name}, ..., sizeof(*{base_ptr})) overruns struct member"),
+                            ],
                         )
-                        if m_malloc_arr:
-                            arr_name, sz_val = m_malloc_arr.group(1), int(m_malloc_arr.group(2), 0)
-                            if sz_val > 0:
-                                heap_arrays[arr_name] = (st.line, sz_val)
 
-                    # 2. Track fscanf/scanf(&data) as untrusted integer source
-                    for fname, args, cline in _extract_calls(st.tokens):
-                        if fname in _SCAN_FUNCS:
-                            for arg in args[1:]:
-                                for i_t, t in enumerate(arg):
-                                    if t.value == "&" and i_t + 1 < len(arg) and arg[i_t + 1].kind == "IDENT":
-                                        v = arg[i_t + 1].value
-                                        untrusted_ints[v] = cline
-                                        const_ints.pop(v, None)
+    def _oob_handle_assignment(self, fn: CppFunction, st: SimpleStmt, ctx: dict[str, Any]) -> None:
+        lhs, rhs = _assigned_lhs(st)
+        if not lhs or not rhs:
+            return
+        const_ints: dict[str, tuple[int, int]] = ctx["const_ints"]
+        untrusted_ints: dict[str, int] = ctx["untrusted_ints"]
+        max_bound_ints: dict[str, tuple[int, str]] = ctx["max_bound_ints"]
+        overflow_guarded: set[str] = ctx["overflow_guarded"]
 
-                        # 3. CWE-122: Struct-field overrun `memcpy(ptr->field, src, sizeof(*ptr))`
-                        if fname in ("memcpy", "memmove") and len(args) >= 3:
-                            dst_txt = _tokens_to_text(args[0]).strip()
-                            sz_txt = _tokens_to_text(args[2]).strip()
-                            m_field = re.match(r"^([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)$", dst_txt)
-                            if m_field:
-                                base_ptr, field_name = m_field.group(1), m_field.group(2)
-                                if re.search(rf"\bsizeof\s*\(\s*\*\s*{re.escape(base_ptr)}\s*\)", sz_txt):
-                                    self._emit(
-                                        rule_id="sast.cpp.cwe-122.struct-field-overrun",
-                                        title=f"Heap/struct field overrun in {fname}('{base_ptr}->{field_name}') using sizeof(*{base_ptr})",
-                                        cwes=["CWE-122", "CWE-787"],
-                                        severity=Severity.CRITICAL,
-                                        confidence=0.96,
-                                        lineno=cline,
-                                        symbol=fn.name,
-                                        summary=f"{fname}() copies sizeof(*{base_ptr}) (full struct size) into member '{base_ptr}->{field_name}', overwriting adjacent fields.",
-                                        remediation=f"Bound the copy with sizeof({base_ptr}->{field_name}) instead of sizeof(*{base_ptr}).",
-                                        trace=[
-                                            (cline, f"{fname}({base_ptr}->{field_name}, ..., sizeof(*{base_ptr})) overruns struct member"),
-                                        ],
-                                    )
+        rhs_ids = _idents_in(rhs)
+        rhs_calls = {c[0] for c in _extract_calls(rhs)}
+        rhs_txt = _tokens_to_text(rhs).strip()
+        has_overflow_op = _has_binary_overflow_op(rhs)
 
-                    # 4. Track integer variable assignments & unguarded CWE-190 arithmetic
-                    lhs, rhs = _assigned_lhs(st)
-                    if lhs and rhs:
-                        rhs_ids = _idents_in(rhs)
-                        rhs_calls = {c[0] for c in _extract_calls(rhs)}
-                        rhs_txt = _tokens_to_text(rhs).strip()
+        if has_overflow_op:
+            for v in rhs_ids:
+                if v in overflow_guarded:
+                    continue
+                if v in max_bound_ints:
+                    src_ln, const_name = max_bound_ints[v]
+                    self._emit(
+                        rule_id="sast.cpp.cwe-190.integer-overflow",
+                        title=f"Integer overflow in arithmetic on max-bound variable '{v}' ({const_name})",
+                        cwes=["CWE-190"],
+                        severity=Severity.HIGH,
+                        confidence=0.95,
+                        lineno=st.line,
+                        symbol=fn.name,
+                        summary=f"Variable '{v}' initialized to {const_name} at line {src_ln} overflows in '{rhs_txt}' without an overflow guard.",
+                        remediation=f"Check upper bounds (e.g. '{v} < {const_name}') or use __builtin_add_overflow / __builtin_mul_overflow before arithmetic.",
+                        trace=[
+                            (src_ln, f"'{v}' set to boundary value {const_name}"),
+                            (st.line, f"Unguarded arithmetic '{rhs_txt}' overflows"),
+                        ],
+                    )
+                    break
+                if v in untrusted_ints:
+                    src_ln = untrusted_ints[v]
+                    self._emit(
+                        rule_id="sast.cpp.cwe-190.integer-overflow",
+                        title=f"Potential integer overflow in unguarded arithmetic on untrusted '{v}'",
+                        cwes=["CWE-190"],
+                        severity=Severity.HIGH,
+                        confidence=0.88,
+                        lineno=st.line,
+                        symbol=fn.name,
+                        summary=f"Untrusted integer '{v}' (from line {src_ln}) is used in '{rhs_txt}' without an overflow check.",
+                        remediation="Validate operand bounds against type MAX/MIN or use checked overflow builtins before arithmetic.",
+                        trace=[
+                            (src_ln, f"Untrusted integer assigned to '{v}'"),
+                            (st.line, f"Unguarded arithmetic '{rhs_txt}'"),
+                        ],
+                    )
+                    break
 
-                        # Check CWE-190 arithmetic on max-bound or untrusted ints BEFORE overwriting lhs
-                        has_overflow_op = _has_binary_overflow_op(rhs)
-                        if has_overflow_op:
-                            for v in rhs_ids:
-                                if v in overflow_guarded:
-                                    continue
-                                if v in max_bound_ints:
-                                    src_ln, const_name = max_bound_ints[v]
-                                    self._emit(
-                                        rule_id="sast.cpp.cwe-190.integer-overflow",
-                                        title=f"Integer overflow in arithmetic on max-bound variable '{v}' ({const_name})",
-                                        cwes=["CWE-190"],
-                                        severity=Severity.HIGH,
-                                        confidence=0.95,
-                                        lineno=st.line,
-                                        symbol=fn.name,
-                                        summary=f"Variable '{v}' initialized to {const_name} at line {src_ln} overflows in '{rhs_txt}' without an overflow guard.",
-                                        remediation=f"Check upper bounds (e.g. '{v} < {const_name}') or use __builtin_add_overflow / __builtin_mul_overflow before arithmetic.",
-                                        trace=[
-                                            (src_ln, f"'{v}' set to boundary value {const_name}"),
-                                            (st.line, f"Unguarded arithmetic '{rhs_txt}' overflows"),
-                                        ],
-                                    )
-                                    break
-                                if v in untrusted_ints:
-                                    src_ln = untrusted_ints[v]
-                                    self._emit(
-                                        rule_id="sast.cpp.cwe-190.integer-overflow",
-                                        title=f"Potential integer overflow in unguarded arithmetic on untrusted '{v}'",
-                                        cwes=["CWE-190"],
-                                        severity=Severity.HIGH,
-                                        confidence=0.88,
-                                        lineno=st.line,
-                                        symbol=fn.name,
-                                        summary=f"Untrusted integer '{v}' (from line {src_ln}) is used in '{rhs_txt}' without an overflow check.",
-                                        remediation="Validate operand bounds against type MAX/MIN or use checked overflow builtins before arithmetic.",
-                                        trace=[
-                                            (src_ln, f"Untrusted integer assigned to '{v}'"),
-                                            (st.line, f"Unguarded arithmetic '{rhs_txt}'"),
-                                        ],
-                                    )
-                                    break
+        max_hit = next((t.value for t in rhs if t.kind == "IDENT" and t.value in self._OOB_MAX_CONSTS), None)
+        if max_hit and not has_overflow_op:
+            max_bound_ints[lhs] = (st.line, max_hit)
+            const_ints.pop(lhs, None)
+            untrusted_ints.pop(lhs, None)
+        elif rhs_calls & self._OOB_INT_SOURCE_FUNCS:
+            untrusted_ints[lhs] = st.line
+            const_ints.pop(lhs, None)
+            max_bound_ints.pop(lhs, None)
+        else:
+            m_num = re.fullmatch(r"(-?)\s*(\d+)[uUlL]*", rhs_txt)
+            if m_num:
+                val = int(m_num.group(2)) * (-1 if m_num.group(1) == "-" else 1)
+                const_ints[lhs] = (st.line, val)
+                untrusted_ints.pop(lhs, None)
+                max_bound_ints.pop(lhs, None)
 
-                        # Update variable state
-                        max_hit = next((t.value for t in rhs if t.kind == "IDENT" and t.value in _MAX_CONSTS), None)
-                        if max_hit and not has_overflow_op:
-                            max_bound_ints[lhs] = (st.line, max_hit)
-                            const_ints.pop(lhs, None)
-                            untrusted_ints.pop(lhs, None)
-                        elif rhs_calls & _INT_SOURCE_FUNCS:
-                            untrusted_ints[lhs] = st.line
-                            const_ints.pop(lhs, None)
-                            max_bound_ints.pop(lhs, None)
-                        else:
-                            # Simple integer constant assignment (including `-1`)
-                            m_num = re.fullmatch(r"(-?)\s*(\d+)[uUlL]*", rhs_txt)
-                            if m_num:
-                                val = int(m_num.group(2)) * (-1 if m_num.group(1) == "-" else 1)
-                                const_ints[lhs] = (st.line, val)
-                                untrusted_ints.pop(lhs, None)
-                                max_bound_ints.pop(lhs, None)
+    def _oob_check_idx_write(self, fn: CppFunction, st: SimpleStmt, ctx: dict[str, Any]) -> None:
+        m_idx_write = re.search(r"\b([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s*\]\s*=", st.text)
+        if not m_idx_write:
+            return
+        stack_arrays: dict[str, tuple[int, int]] = ctx["stack_arrays"]
+        heap_arrays: dict[str, tuple[int, int]] = ctx["heap_arrays"]
+        const_ints: dict[str, tuple[int, int]] = ctx["const_ints"]
+        untrusted_ints: dict[str, int] = ctx["untrusted_ints"]
+        upper_bounded: set[str] = ctx["upper_bounded"]
 
-                    # 5. CWE-121 / CWE-122: Check out-of-bounds or unguarded untrusted array write `arr[idx] = ...`
-                    m_idx_write = re.search(r"\b([A-Za-z_]\w*)\s*\[\s*([A-Za-z_]\w*)\s*\]\s*=", st.text)
-                    if m_idx_write:
-                        arr_name, idx_var = m_idx_write.group(1), m_idx_write.group(2)
-                        is_heap = arr_name in heap_arrays
-                        if arr_name in stack_arrays or is_heap:
-                            decl_ln, arr_sz = heap_arrays[arr_name] if is_heap else stack_arrays[arr_name]
-                            cwe_main = "CWE-122" if is_heap else "CWE-121"
-                            rule_oob = (
-                                "sast.cpp.cwe-122.oob-heap-index"
-                                if is_heap
-                                else "sast.cpp.cwe-121.oob-array-index"
-                            )
-                            kind_lbl = "heap" if is_heap else "stack"
-                            if idx_var in const_ints and idx_var not in upper_bounded:
-                                set_ln, val = const_ints[idx_var]
-                                if val >= arr_sz or val < 0:
-                                    self._emit(
-                                        rule_id=rule_oob,
-                                        title=f"Out-of-bounds {kind_lbl} array write '{arr_name}[{idx_var}]' (index={val}, size={arr_sz})",
-                                        cwes=[cwe_main, "CWE-787"],
-                                        severity=Severity.CRITICAL,
-                                        confidence=0.96,
-                                        lineno=st.line,
-                                        symbol=fn.name,
-                                        summary=f"Index '{idx_var}' (value {val} from line {set_ln}) writes out of bounds on {kind_lbl} array '{arr_name}[{arr_sz}]'.",
-                                        remediation=f"Validate '0 <= {idx_var} && {idx_var} < {arr_sz}' before indexing '{arr_name}'.",
-                                        trace=[
-                                            (set_ln, f"Index '{idx_var}' set to {val}"),
-                                            (decl_ln, f"{kind_lbl.capitalize()} array '{arr_name}[{arr_sz}]' allocated"),
-                                            (st.line, f"Out-of-bounds write '{arr_name}[{idx_var}]'"),
-                                        ],
-                                    )
-                            elif idx_var in untrusted_ints and idx_var not in upper_bounded:
-                                src_ln = untrusted_ints[idx_var]
-                                self._emit(
-                                    rule_id=rule_oob,
-                                    title=f"Unchecked untrusted array index '{idx_var}' on {kind_lbl} buffer '{arr_name}[{arr_sz}]'",
-                                    cwes=[cwe_main, "CWE-787"],
-                                    severity=Severity.CRITICAL,
-                                    confidence=0.92,
-                                    lineno=st.line,
-                                    symbol=fn.name,
-                                    summary=f"Untrusted index '{idx_var}' (from line {src_ln}) writes into {kind_lbl} buffer '{arr_name}[{arr_sz}]' without an upper-bound check (< {arr_sz}).",
-                                    remediation=f"Enforce both lower and upper bounds ('{idx_var} >= 0 && {idx_var} < {arr_sz}') before indexing '{arr_name}'.",
-                                    trace=[
-                                        (src_ln, f"Untrusted index assigned to '{idx_var}'"),
-                                        (decl_ln, f"{kind_lbl.capitalize()} array '{arr_name}[{arr_sz}]' allocated"),
-                                        (st.line, f"Upper-bound-unchecked write '{arr_name}[{idx_var}]'"),
-                                    ],
-                                )
+        arr_name, idx_var = m_idx_write.group(1), m_idx_write.group(2)
+        is_heap = arr_name in heap_arrays
+        if arr_name not in stack_arrays and not is_heap:
+            return
+        decl_ln, arr_sz = heap_arrays[arr_name] if is_heap else stack_arrays[arr_name]
+        cwe_main = "CWE-122" if is_heap else "CWE-121"
+        rule_oob = "sast.cpp.cwe-122.oob-heap-index" if is_heap else "sast.cpp.cwe-121.oob-array-index"
+        kind_lbl = "heap" if is_heap else "stack"
+        if idx_var in const_ints and idx_var not in upper_bounded:
+            set_ln, val = const_ints[idx_var]
+            if val >= arr_sz or val < 0:
+                self._emit(
+                    rule_id=rule_oob,
+                    title=f"Out-of-bounds {kind_lbl} array write '{arr_name}[{idx_var}]' (index={val}, size={arr_sz})",
+                    cwes=[cwe_main, "CWE-787"],
+                    severity=Severity.CRITICAL,
+                    confidence=0.96,
+                    lineno=st.line,
+                    symbol=fn.name,
+                    summary=f"Index '{idx_var}' (value {val} from line {set_ln}) writes out of bounds on {kind_lbl} array '{arr_name}[{arr_sz}]'.",
+                    remediation=f"Validate '0 <= {idx_var} && {idx_var} < {arr_sz}' before indexing '{arr_name}'.",
+                    trace=[
+                        (set_ln, f"Index '{idx_var}' set to {val}"),
+                        (decl_ln, f"{kind_lbl.capitalize()} array '{arr_name}[{arr_sz}]' allocated"),
+                        (st.line, f"Out-of-bounds write '{arr_name}[{idx_var}]'"),
+                    ],
+                )
+        elif idx_var in untrusted_ints and idx_var not in upper_bounded:
+            src_ln = untrusted_ints[idx_var]
+            self._emit(
+                rule_id=rule_oob,
+                title=f"Unchecked untrusted array index '{idx_var}' on {kind_lbl} buffer '{arr_name}[{arr_sz}]'",
+                cwes=[cwe_main, "CWE-787"],
+                severity=Severity.CRITICAL,
+                confidence=0.92,
+                lineno=st.line,
+                symbol=fn.name,
+                summary=f"Untrusted index '{idx_var}' (from line {src_ln}) writes into {kind_lbl} buffer '{arr_name}[{arr_sz}]' without an upper-bound check (< {arr_sz}).",
+                remediation=f"Enforce both lower and upper bounds ('{idx_var} >= 0 && {idx_var} < {arr_sz}') before indexing '{arr_name}'.",
+                trace=[
+                    (src_ln, f"Untrusted index assigned to '{idx_var}'"),
+                    (decl_ln, f"{kind_lbl.capitalize()} array '{arr_name}[{arr_sz}]' allocated"),
+                    (st.line, f"Upper-bound-unchecked write '{arr_name}[{idx_var}]'"),
+                ],
+            )
 
-        walk(fn.body)
+    def _walk_oob_stmts(self, fn: CppFunction, stmts: list[Any], ctx: dict[str, Any]) -> None:
+        for st in stmts:
+            if isinstance(st, BlockStmt):
+                self._walk_oob_stmts(fn, st.stmts, ctx)
+            elif isinstance(st, IfStmt):
+                self._oob_handle_if(fn, st, ctx)
+            elif isinstance(st, LoopStmt):
+                self._walk_oob_stmts(fn, st.body, ctx)
+            elif isinstance(st, SimpleStmt):
+                self._oob_track_arrays(st, ctx)
+                self._oob_check_calls(fn, st, ctx)
+                self._oob_handle_assignment(fn, st, ctx)
+                self._oob_check_idx_write(fn, st, ctx)
+
+    def _analyze_oob_index_overrun_and_int_overflow(self, fn: CppFunction) -> None:
+        ctx: dict[str, Any] = {
+            "stack_arrays": {},
+            "heap_arrays": {},
+            "const_ints": {},
+            "untrusted_ints": {},
+            "max_bound_ints": {},
+            "upper_bounded": set(),
+            "overflow_guarded": set(),
+        }
+        self._walk_oob_stmts(fn, fn.body, ctx)
 
     # --- Analyzer 1 (CWE-190 / CWE-122) & Analyzer 2 (CWE-787 / CWE-121) ---
-    def _analyze_int_overflow_and_bounds(self, fn: CppFunction) -> None:
-        # Track tainted size variables (param_name -> source_line)
-        tainted_sizes: dict[str, int] = {pname: fn.start_line for _, pname in fn.params}
-        # Track overflowed arithmetic expressions: var -> (source_line, arith_line, expr_text)
-        overflow_vars: dict[str, tuple[int, int, str]] = {}
-        guarded_vars: set[str] = set()
-        # Track stack array bounds: var -> (decl_line, size)
-        stack_arrays: dict[str, tuple[int, int]] = {}
-        # Track variables holding unchecked strlen() lengths: var -> (strlen_line, src_expr)
-        strlen_vars: dict[str, tuple[int, str]] = {}
+    def _bounds_handle_if(self, fn: CppFunction, st: IfStmt, ctx: dict[str, Any]) -> None:
+        cond = st.cond_text
+        guarded_vars: set[str] = ctx["guarded_vars"]
+        if _OVERFLOW_GUARD_PAT.search(cond) or re.search(r"(?:>|>=|<|<=)", cond):
+            cond_ids = _idents_in(st.cond_tokens)
+            if _OVERFLOW_GUARD_PAT.search(cond) or (
+                re.search(r"(?:>|>=)", cond) and _branch_always_exits(st.then_body)
+            ):
+                guarded_vars.update(cond_ids)
+            elif re.search(r"(?:<|<=)", cond):
+                saved = set(guarded_vars)
+                guarded_vars.update(cond_ids)
+                self._walk_bounds_stmts(fn, st.then_body, ctx)
+                guarded_vars.clear()
+                guarded_vars.update(saved)
+                self._walk_bounds_stmts(fn, st.else_body, ctx)
+                return
+        self._walk_bounds_stmts(fn, st.then_body, ctx)
+        self._walk_bounds_stmts(fn, st.else_body, ctx)
 
-        def walk(stmts: list[Any]) -> None:
-            for st in stmts:
-                if isinstance(st, BlockStmt):
-                    walk(st.stmts)
-                elif isinstance(st, IfStmt):
-                    # Detect overflow / upper-bound guard in condition
-                    cond = st.cond_text
-                    if _OVERFLOW_GUARD_PAT.search(cond) or re.search(r"(?:>|>=|<|<=)", cond):
-                        cond_ids = _idents_in(st.cond_tokens)
-                        # If guard checks upper bound or exits on > / >=, mark checked vars guarded
-                        if _OVERFLOW_GUARD_PAT.search(cond) or (
-                            re.search(r"(?:>|>=)", cond) and _branch_always_exits(st.then_body)
+    def _bounds_handle_loop(self, fn: CppFunction, st: LoopStmt, ctx: dict[str, Any]) -> None:
+        stack_arrays: dict[str, tuple[int, int]] = ctx["stack_arrays"]
+        if st.kind == "for":
+            m_le = re.search(r";\s*([A-Za-z_]\w*)\s*<=\s*([A-Za-z0-9_]+)\s*;", st.header_text)
+            if m_le:
+                idx_var, bound_raw = m_le.group(1), m_le.group(2)
+                bound_val = int(bound_raw, 0) if bound_raw.isdigit() else self.macros.get(bound_raw)
+                if bound_val is not None:
+                    body_text = " ".join(s.text for s in _flatten_simple(st.body))
+                    for arr_name, (decl_line, arr_size) in stack_arrays.items():
+                        if bound_val >= arr_size and re.search(
+                            rf"\b{re.escape(arr_name)}\s*\[\s*{re.escape(idx_var)}\s*\]\s*=",
+                            body_text,
                         ):
-                            guarded_vars.update(cond_ids)
-                        elif re.search(r"(?:<|<=)", cond):
-                            # Inside then_body, checked vars are bounded
-                            saved = set(guarded_vars)
-                            guarded_vars.update(cond_ids)
-                            walk(st.then_body)
-                            guarded_vars.clear()
-                            guarded_vars.update(saved)
-                            walk(st.else_body)
-                            continue
-                    walk(st.then_body)
-                    walk(st.else_body)
-                elif isinstance(st, LoopStmt):
-                    # Analyzer 2b: Loop off-by-one `for (...; i <= N; ...)` writing `buf[i]`
-                    if st.kind == "for":
-                        m_le = re.search(r";\s*([A-Za-z_]\w*)\s*<=\s*([A-Za-z0-9_]+)\s*;", st.header_text)
-                        if m_le:
-                            idx_var, bound_raw = m_le.group(1), m_le.group(2)
-                            bound_val = (
-                                int(bound_raw, 0)
-                                if bound_raw.isdigit()
-                                else self.macros.get(bound_raw)
+                            self._emit(
+                                rule_id="sast.cpp.cwe-787.buffer-overflow",
+                                title=f"Off-by-one stack buffer write on '{arr_name}[{arr_size}]'",
+                                cwes=["CWE-787", "CWE-121"],
+                                severity=Severity.CRITICAL,
+                                confidence=0.95,
+                                lineno=st.line,
+                                symbol=fn.name,
+                                summary=f"Loop condition '{idx_var} <= {bound_raw}' writes past end of '{arr_name}[{arr_size}]'.",
+                                remediation=f"Use strict bound '{idx_var} < {arr_size}' (or sizeof({arr_name})).",
+                                trace=[
+                                    (decl_line, f"Stack buffer '{arr_name}[{arr_size}]' declared"),
+                                    (st.line, f"Loop writes '{arr_name}[{idx_var}]' up to index {bound_val} (out of bounds)"),
+                                ],
                             )
-                            if bound_val is not None:
-                                body_text = " ".join(
-                                    s.text for s in _flatten_simple(st.body)
-                                )
-                                for arr_name, (decl_line, arr_size) in stack_arrays.items():
-                                    if bound_val >= arr_size and re.search(
-                                        rf"\b{re.escape(arr_name)}\s*\[\s*{re.escape(idx_var)}\s*\]\s*=",
-                                        body_text,
-                                    ):
-                                        self._emit(
-                                            rule_id="sast.cpp.cwe-787.buffer-overflow",
-                                            title=f"Off-by-one stack buffer write on '{arr_name}[{arr_size}]'",
-                                            cwes=["CWE-787", "CWE-121"],
-                                            severity=Severity.CRITICAL,
-                                            confidence=0.95,
-                                            lineno=st.line,
-                                            symbol=fn.name,
-                                            summary=f"Loop condition '{idx_var} <= {bound_raw}' writes past end of '{arr_name}[{arr_size}]'.",
-                                            remediation=f"Use strict bound '{idx_var} < {arr_size}' (or sizeof({arr_name})).",
-                                            trace=[
-                                                (decl_line, f"Stack buffer '{arr_name}[{arr_size}]' declared"),
-                                                (st.line, f"Loop writes '{arr_name}[{idx_var}]' up to index {bound_val} (out of bounds)"),
-                                            ],
-                                        )
-                    walk(st.body)
-                elif isinstance(st, (SimpleStmt, ReturnStmt)):
-                    if isinstance(st, SimpleStmt):
-                        # Stack array declaration: `char buf[64]` or `uint8_t buf[BUF_SIZE]`
-                        m_arr = re.search(
-                            r"\b(?:char|unsigned\s+char|signed\s+char|uint8_t|int8_t|byte|int|short|long|size_t)\s+([A-Za-z_]\w*)\s*\[\s*([A-Za-z0-9_]+)\s*\]",
-                            st.text,
-                        )
-                        if m_arr:
-                            arr_name, sz_raw = m_arr.group(1), m_arr.group(2)
-                            sz_val = (
-                                int(sz_raw, 0)
-                                if sz_raw.isdigit()
-                                else self.macros.get(sz_raw)
-                            )
-                            if sz_val is not None and sz_val > 0:
-                                stack_arrays[arr_name] = (st.line, sz_val)
+        self._walk_bounds_stmts(fn, st.body, ctx)
 
-                        # Track tainted size assignments & arithmetic overflow propagation
-                        lhs, rhs = _assigned_lhs(st)
-                        if lhs and rhs:
-                            rhs_ids = _idents_in(rhs)
-                            rhs_calls = {c[0] for c in _extract_calls(rhs)}
-                            if "strlen" in rhs_calls or "strnlen" in rhs_calls:
-                                if "strlen" in rhs_calls:
-                                    strlen_vars[lhs] = (st.line, _tokens_to_text(rhs))
-                                tainted_sizes[lhs] = st.line
-                            elif rhs_calls & _UNTRUSTED_LEN_FUNCS:
-                                tainted_sizes[lhs] = st.line
-                            elif rhs_ids & set(tainted_sizes.keys()):
-                                has_arith = _has_binary_overflow_op(rhs)
-                                src_var = next(iter(rhs_ids & set(tainted_sizes.keys())))
-                                if has_arith and src_var not in guarded_vars:
-                                    overflow_vars[lhs] = (
-                                        tainted_sizes[src_var],
-                                        st.line,
-                                        _tokens_to_text(rhs),
-                                    )
-                                tainted_sizes[lhs] = tainted_sizes[src_var]
+    def _bounds_track_simple(self, st: SimpleStmt, ctx: dict[str, Any]) -> None:
+        stack_arrays: dict[str, tuple[int, int]] = ctx["stack_arrays"]
+        tainted_sizes: dict[str, int] = ctx["tainted_sizes"]
+        overflow_vars: dict[str, tuple[int, int, str]] = ctx["overflow_vars"]
+        guarded_vars: set[str] = ctx["guarded_vars"]
+        strlen_vars: dict[str, tuple[int, str]] = ctx["strlen_vars"]
 
-                    # Inspect function calls for CWE-190 alloc/copy and CWE-787 bounded buffer write
-                    arr_map = {k: v[1] for k, v in stack_arrays.items()}
-                    for fname, args, cline in _extract_calls(st.tokens):
-                        # Analyzer 1: Tainted integer overflow -> malloc/realloc/memcpy/memmove/strncpy
-                        if fname in ("malloc", "realloc", "memcpy", "memmove", "strncpy"):
-                            size_arg_idx = 0 if fname == "malloc" else (1 if fname == "realloc" else 2)
-                            if size_arg_idx < len(args):
-                                size_toks = args[size_arg_idx]
-                                size_ids = _idents_in(size_toks)
-                                # Case A: previously computed overflow variable
-                                ov_hit = size_ids & set(overflow_vars.keys())
-                                if ov_hit and not (size_ids & guarded_vars):
-                                    vname = next(iter(ov_hit))
-                                    src_ln, arith_ln, expr_txt = overflow_vars[vname]
-                                    self._emit(
-                                        rule_id="sast.cpp.cwe-190.int-overflow-alloc",
-                                        title=f"Integer overflow in '{vname}' flowing into {fname}()",
-                                        cwes=["CWE-190", "CWE-122"],
-                                        severity=Severity.CRITICAL,
-                                        confidence=0.92,
-                                        lineno=cline,
-                                        symbol=fn.name,
-                                        summary=f"Unchecked arithmetic '{expr_txt}' on tainted length flows into {fname}().",
-                                        remediation="Validate integer arithmetic against SIZE_MAX (or use __builtin_mul_overflow / calloc) before allocation or copy.",
-                                        trace=[
-                                            (src_ln, f"Tainted size enters function '{fn.name}'"),
-                                            (arith_ln, f"Unchecked arithmetic computes '{vname} = {expr_txt}'"),
-                                            (cline, f"Overflow-prone '{vname}' passed to {fname}()"),
-                                        ],
-                                    )
-                                # Case B: inline arithmetic on tainted variable inside malloc(n * sizeof(...)) or malloc(len + 1)
-                                elif (
-                                    (size_ids & set(tainted_sizes.keys()))
-                                    and not (size_ids & guarded_vars)
-                                    and any(t.value in ("+", "*", "<<") for t in size_toks)
-                                ):
-                                    tvar = next(iter(size_ids & set(tainted_sizes.keys())))
-                                    src_ln = tainted_sizes[tvar]
-                                    expr_txt = _tokens_to_text(size_toks)
-                                    self._emit(
-                                        rule_id="sast.cpp.cwe-190.int-overflow-alloc",
-                                        title=f"Unchecked integer arithmetic '{expr_txt}' passed to {fname}()",
-                                        cwes=["CWE-190", "CWE-122"],
-                                        severity=Severity.CRITICAL,
-                                        confidence=0.91,
-                                        lineno=cline,
-                                        symbol=fn.name,
-                                        summary=f"Tainted size '{tvar}' undergoes unchecked arithmetic '{expr_txt}' directly inside {fname}().",
-                                        remediation="Check for integer wraparound against SIZE_MAX before calling malloc/memcpy.",
-                                        trace=[
-                                            (src_ln, f"Tainted size '{tvar}' enters '{fn.name}'"),
-                                            (cline, f"Unchecked arithmetic '{expr_txt}' passed directly to {fname}()"),
-                                        ],
-                                    )
+        m_arr = re.search(
+            r"\b(?:char|unsigned\s+char|signed\s+char|uint8_t|int8_t|byte|int|short|long|size_t)\s+([A-Za-z_]\w*)\s*\[\s*([A-Za-z0-9_]+)\s*\]",
+            st.text,
+        )
+        if m_arr:
+            arr_name, sz_raw = m_arr.group(1), m_arr.group(2)
+            sz_val = int(sz_raw, 0) if sz_raw.isdigit() else self.macros.get(sz_raw)
+            if sz_val is not None and sz_val > 0:
+                stack_arrays[arr_name] = (st.line, sz_val)
 
-                        # Analyzer 2a: Bounded stack buffer write (`memcpy(buf, src, 128)` where buf is `char buf[64]`)
-                        if fname in ("memcpy", "memmove", "strncpy", "snprintf", "read", "recv"):
-                            buf_idx = 1 if fname in ("read", "recv") else 0
-                            sz_idx = 1 if fname == "snprintf" else 2
-                            if buf_idx < len(args) and sz_idx < len(args):
-                                buf_toks = args[buf_idx]
-                                if len(buf_toks) == 1 and buf_toks[0].kind == "IDENT":
-                                    bname = buf_toks[0].value
-                                    if bname in stack_arrays:
-                                        decl_ln, cap = stack_arrays[bname]
-                                        write_sz = _eval_int_const(args[sz_idx], self.macros, arr_map)
-                                        if write_sz is not None and write_sz > cap:
-                                            self._emit(
-                                                rule_id="sast.cpp.cwe-787.buffer-overflow",
-                                                title=f"Out-of-bounds stack write to '{bname}[{cap}]' via {fname}()",
-                                                cwes=["CWE-787", "CWE-121"],
-                                                severity=Severity.CRITICAL,
-                                                confidence=0.96,
-                                                lineno=cline,
-                                                symbol=fn.name,
-                                                summary=f"{fname}() writes {write_sz} bytes into '{bname}' of capacity {cap} bytes.",
-                                                remediation=f"Bound write size to sizeof({bname}) (or sizeof({bname}) - 1 for NUL-terminated strings).",
-                                                trace=[
-                                                    (decl_ln, f"Stack buffer '{bname}[{cap}]' declared"),
-                                                    (cline, f"{fname}() writes {write_sz} bytes (> {cap}) into '{bname}'"),
-                                                ],
-                                            )
-                                        else:
-                                            # Check unchecked strlen() size flowing into fixed stack buffer
-                                            sz_ids = _idents_in(args[sz_idx])
-                                            sz_calls = {c[0] for c in _extract_calls(args[sz_idx])}
-                                            sl_hit = sz_ids & set(strlen_vars.keys())
-                                            if ("strlen" in sz_calls or sl_hit) and not (sz_ids & guarded_vars):
-                                                sl_ln = strlen_vars[next(iter(sl_hit))][0] if sl_hit else cline
-                                                self._emit(
-                                                    rule_id="sast.cpp.cwe-787.buffer-overflow",
-                                                    title=f"Unbounded strlen()-sized write to '{bname}[{cap}]' via {fname}()",
-                                                    cwes=["CWE-787", "CWE-121"],
-                                                    severity=Severity.HIGH,
-                                                    confidence=0.91,
-                                                    lineno=cline,
-                                                    symbol=fn.name,
-                                                    summary=f"{fname}() copies strlen()-derived length into fixed buffer '{bname}[{cap}]' without a length bound check.",
-                                                    remediation=f"Check length < sizeof({bname}) before calling {fname}() or use strnlen/snprintf.",
-                                                    trace=[
-                                                        (decl_ln, f"Stack buffer '{bname}[{cap}]' declared"),
-                                                        (sl_ln, "Unbounded length derived from strlen()"),
-                                                        (cline, f"{fname}() copies unchecked strlen() length into '{bname}'"),
-                                                    ],
-                                                )
+        lhs, rhs = _assigned_lhs(st)
+        if not lhs or not rhs:
+            return
+        rhs_ids = _idents_in(rhs)
+        rhs_calls = {c[0] for c in _extract_calls(rhs)}
+        if "strlen" in rhs_calls or "strnlen" in rhs_calls:
+            if "strlen" in rhs_calls:
+                strlen_vars[lhs] = (st.line, _tokens_to_text(rhs))
+            tainted_sizes[lhs] = st.line
+        elif rhs_calls & _UNTRUSTED_LEN_FUNCS:
+            tainted_sizes[lhs] = st.line
+        elif rhs_ids & set(tainted_sizes.keys()):
+            has_arith = _has_binary_overflow_op(rhs)
+            src_var = next(iter(rhs_ids & set(tainted_sizes.keys())))
+            if has_arith and src_var not in guarded_vars:
+                overflow_vars[lhs] = (tainted_sizes[src_var], st.line, _tokens_to_text(rhs))
+            tainted_sizes[lhs] = tainted_sizes[src_var]
 
-        walk(fn.body)
+    def _bounds_check_alloc_overflow(
+        self,
+        fn: CppFunction,
+        fname: str,
+        args: list[list[Token]],
+        cline: int,
+        ctx: dict[str, Any],
+    ) -> None:
+        size_arg_idx = 0 if fname == "malloc" else (1 if fname == "realloc" else 2)
+        if size_arg_idx >= len(args):
+            return
+        tainted_sizes: dict[str, int] = ctx["tainted_sizes"]
+        overflow_vars: dict[str, tuple[int, int, str]] = ctx["overflow_vars"]
+        guarded_vars: set[str] = ctx["guarded_vars"]
+
+        size_toks = args[size_arg_idx]
+        size_ids = _idents_in(size_toks)
+        ov_hit = size_ids & set(overflow_vars.keys())
+        if ov_hit and not (size_ids & guarded_vars):
+            vname = next(iter(ov_hit))
+            src_ln, arith_ln, expr_txt = overflow_vars[vname]
+            self._emit(
+                rule_id="sast.cpp.cwe-190.int-overflow-alloc",
+                title=f"Integer overflow in '{vname}' flowing into {fname}()",
+                cwes=["CWE-190", "CWE-122"],
+                severity=Severity.CRITICAL,
+                confidence=0.92,
+                lineno=cline,
+                symbol=fn.name,
+                summary=f"Unchecked arithmetic '{expr_txt}' on tainted length flows into {fname}().",
+                remediation="Validate integer arithmetic against SIZE_MAX (or use __builtin_mul_overflow / calloc) before allocation or copy.",
+                trace=[
+                    (src_ln, f"Tainted size enters function '{fn.name}'"),
+                    (arith_ln, f"Unchecked arithmetic computes '{vname} = {expr_txt}'"),
+                    (cline, f"Overflow-prone '{vname}' passed to {fname}()"),
+                ],
+            )
+        elif (
+            (size_ids & set(tainted_sizes.keys()))
+            and not (size_ids & guarded_vars)
+            and any(t.value in ("+", "*", "<<") for t in size_toks)
+        ):
+            tvar = next(iter(size_ids & set(tainted_sizes.keys())))
+            src_ln = tainted_sizes[tvar]
+            expr_txt = _tokens_to_text(size_toks)
+            self._emit(
+                rule_id="sast.cpp.cwe-190.int-overflow-alloc",
+                title=f"Unchecked integer arithmetic '{expr_txt}' passed to {fname}()",
+                cwes=["CWE-190", "CWE-122"],
+                severity=Severity.CRITICAL,
+                confidence=0.91,
+                lineno=cline,
+                symbol=fn.name,
+                summary=f"Tainted size '{tvar}' undergoes unchecked arithmetic '{expr_txt}' directly inside {fname}().",
+                remediation="Check for integer wraparound against SIZE_MAX before calling malloc/memcpy.",
+                trace=[
+                    (src_ln, f"Tainted size '{tvar}' enters '{fn.name}'"),
+                    (cline, f"Unchecked arithmetic '{expr_txt}' passed directly to {fname}()"),
+                ],
+            )
+
+    def _bounds_check_stack_write(
+        self,
+        fn: CppFunction,
+        fname: str,
+        args: list[list[Token]],
+        cline: int,
+        arr_map: dict[str, int],
+        ctx: dict[str, Any],
+    ) -> None:
+        buf_idx = 1 if fname in ("read", "recv") else 0
+        sz_idx = 1 if fname == "snprintf" else 2
+        if buf_idx >= len(args) or sz_idx >= len(args):
+            return
+        buf_toks = args[buf_idx]
+        if len(buf_toks) != 1 or buf_toks[0].kind != "IDENT":
+            return
+        stack_arrays: dict[str, tuple[int, int]] = ctx["stack_arrays"]
+        bname = buf_toks[0].value
+        if bname not in stack_arrays:
+            return
+        decl_ln, cap = stack_arrays[bname]
+        write_sz = _eval_int_const(args[sz_idx], self.macros, arr_map)
+        if write_sz is not None and write_sz > cap:
+            self._emit(
+                rule_id="sast.cpp.cwe-787.buffer-overflow",
+                title=f"Out-of-bounds stack write to '{bname}[{cap}]' via {fname}()",
+                cwes=["CWE-787", "CWE-121"],
+                severity=Severity.CRITICAL,
+                confidence=0.96,
+                lineno=cline,
+                symbol=fn.name,
+                summary=f"{fname}() writes {write_sz} bytes into '{bname}' of capacity {cap} bytes.",
+                remediation=f"Bound write size to sizeof({bname}) (or sizeof({bname}) - 1 for NUL-terminated strings).",
+                trace=[
+                    (decl_ln, f"Stack buffer '{bname}[{cap}]' declared"),
+                    (cline, f"{fname}() writes {write_sz} bytes (> {cap}) into '{bname}'"),
+                ],
+            )
+            return
+
+        strlen_vars: dict[str, tuple[int, str]] = ctx["strlen_vars"]
+        guarded_vars: set[str] = ctx["guarded_vars"]
+        sz_ids = _idents_in(args[sz_idx])
+        sz_calls = {c[0] for c in _extract_calls(args[sz_idx])}
+        sl_hit = sz_ids & set(strlen_vars.keys())
+        if ("strlen" in sz_calls or sl_hit) and not (sz_ids & guarded_vars):
+            sl_ln = strlen_vars[next(iter(sl_hit))][0] if sl_hit else cline
+            self._emit(
+                rule_id="sast.cpp.cwe-787.buffer-overflow",
+                title=f"Unbounded strlen()-sized write to '{bname}[{cap}]' via {fname}()",
+                cwes=["CWE-787", "CWE-121"],
+                severity=Severity.HIGH,
+                confidence=0.91,
+                lineno=cline,
+                symbol=fn.name,
+                summary=f"{fname}() copies strlen()-derived length into fixed buffer '{bname}[{cap}]' without a length bound check.",
+                remediation=f"Check length < sizeof({bname}) before calling {fname}() or use strnlen/snprintf.",
+                trace=[
+                    (decl_ln, f"Stack buffer '{bname}[{cap}]' declared"),
+                    (sl_ln, "Unbounded length derived from strlen()"),
+                    (cline, f"{fname}() copies unchecked strlen() length into '{bname}'"),
+                ],
+            )
+
+    def _walk_bounds_stmts(self, fn: CppFunction, stmts: list[Any], ctx: dict[str, Any]) -> None:
+        stack_arrays: dict[str, tuple[int, int]] = ctx["stack_arrays"]
+        for st in stmts:
+            if isinstance(st, BlockStmt):
+                self._walk_bounds_stmts(fn, st.stmts, ctx)
+            elif isinstance(st, IfStmt):
+                self._bounds_handle_if(fn, st, ctx)
+            elif isinstance(st, LoopStmt):
+                self._bounds_handle_loop(fn, st, ctx)
+            elif isinstance(st, (SimpleStmt, ReturnStmt)):
+                if isinstance(st, SimpleStmt):
+                    self._bounds_track_simple(st, ctx)
+                arr_map = {k: v[1] for k, v in stack_arrays.items()}
+                for fname, args, cline in _extract_calls(st.tokens):
+                    if fname in ("malloc", "realloc", "memcpy", "memmove", "strncpy"):
+                        self._bounds_check_alloc_overflow(fn, fname, args, cline, ctx)
+                    if fname in ("memcpy", "memmove", "strncpy", "snprintf", "read", "recv"):
+                        self._bounds_check_stack_write(fn, fname, args, cline, arr_map, ctx)
+
+    def _analyze_int_overflow_and_bounds(self, fn: CppFunction) -> None:
+        ctx: dict[str, Any] = {
+            "tainted_sizes": {pname: fn.start_line for _, pname in fn.params},
+            "overflow_vars": {},
+            "guarded_vars": set(),
+            "stack_arrays": {},
+            "strlen_vars": {},
+        }
+        self._walk_bounds_stmts(fn, fn.body, ctx)
 
     # --- Analyzer 3: Lifetime / Use-After-Free (CWE-416) & Double-Free (CWE-415) ---
     @staticmethod

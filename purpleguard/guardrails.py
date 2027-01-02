@@ -275,4 +275,4 @@ def validate_pentest_scope(
             f"Pentest scope expiry is more than {MAX_SCOPE_VALID_HOURS} hours in the future."
         )
 
-    return scope
+    return dict(scope)
