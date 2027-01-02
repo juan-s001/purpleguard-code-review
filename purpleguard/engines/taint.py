@@ -186,6 +186,7 @@ def _expr_taint_labels(
     sanitizers: set[str],
     *,
     source_label: int | None = None,
+    caller_rel_path: str = "",
 ) -> set[int]:
     """Compute taint labels flowing out of an expression."""
     if _is_sanitizer_call(node, imports, sanitizers):
@@ -198,35 +199,65 @@ def _expr_taint_labels(
         return set()
     if isinstance(node, ast.Call):
         callee_name = _attr_chain(node.func).split(".")[-1]
-        if callee_name in funcs:
-            callee = funcs[callee_name]
+        callee = _resolve_callee(callee_name, caller_rel_path, funcs)
+        if callee is not None:
             out: set[int] = set()
             for idx, arg in enumerate(node.args):
                 if idx in callee.return_taint_params:
                     out |= _expr_taint_labels(
-                        arg, env, funcs, imports, sanitizers, source_label=source_label
+                        arg,
+                        env,
+                        funcs,
+                        imports,
+                        sanitizers,
+                        source_label=source_label,
+                        caller_rel_path=caller_rel_path,
                     )
             return out
         # For non-user functions (e.g., os.path.join, str.format), propagate taint from args
         out = set()
         if isinstance(node.func, ast.Attribute):
             out |= _expr_taint_labels(
-                node.func.value, env, funcs, imports, sanitizers, source_label=source_label
+                node.func.value,
+                env,
+                funcs,
+                imports,
+                sanitizers,
+                source_label=source_label,
+                caller_rel_path=caller_rel_path,
             )
         for arg in node.args:
             out |= _expr_taint_labels(
-                arg, env, funcs, imports, sanitizers, source_label=source_label
+                arg,
+                env,
+                funcs,
+                imports,
+                sanitizers,
+                source_label=source_label,
+                caller_rel_path=caller_rel_path,
             )
         for kw in node.keywords:
             out |= _expr_taint_labels(
-                kw.value, env, funcs, imports, sanitizers, source_label=source_label
+                kw.value,
+                env,
+                funcs,
+                imports,
+                sanitizers,
+                source_label=source_label,
+                caller_rel_path=caller_rel_path,
             )
         return out
 
     labels: set[int] = set()
     for child in ast.iter_child_nodes(node):
         labels |= _expr_taint_labels(
-            child, env, funcs, imports, sanitizers, source_label=source_label
+            child,
+            env,
+            funcs,
+            imports,
+            sanitizers,
+            source_label=source_label,
+            caller_rel_path=caller_rel_path,
         )
     return labels
 
@@ -258,6 +289,9 @@ def _direct_sink_kind(
         for kw in call.keywords:
             if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True:
                 return ("cmdi", resolved, call.args[0])
+        # Even with shell=False, a tainted command executable (argv[0]) enables command execution.
+        if isinstance(call.args[0], (ast.List, ast.Tuple)) and call.args[0].elts:
+            return ("cmdi", resolved, call.args[0].elts[0])
 
     if resolved == "open" and call.args:
         return ("path-traversal", "open", call.args[0])
@@ -281,6 +315,19 @@ def _direct_sink_kind(
     return None
 
 
+def _resolve_callee(
+    callee_name: str,
+    caller_rel_path: str,
+    funcs: dict[str, _FuncInfo],
+) -> _FuncInfo | None:
+    """Resolve a callee preferring same-file definitions, then a unique cross-file match."""
+    same_file_key = f"{caller_rel_path}::{callee_name}"
+    if same_file_key in funcs:
+        return funcs[same_file_key]
+    matches = [info for info in funcs.values() if info.name == callee_name]
+    return matches[0] if len(matches) == 1 else None
+
+
 def _collect_taint_functions(
     parsed_modules: list[tuple[str, ast.AST, list[str]]],
 ) -> dict[str, _FuncInfo]:
@@ -290,7 +337,8 @@ def _collect_taint_functions(
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 params = [arg.arg for arg in node.args.args if arg.arg != "self"]
-                funcs[node.name] = _FuncInfo(
+                key = f"{rel_path}::{node.name}"
+                funcs[key] = _FuncInfo(
                     name=node.name,
                     rel_path=rel_path,
                     node=node,
@@ -315,7 +363,9 @@ def _record_call_sink_flows(
     direct = _direct_sink_kind(stmt, fn.imports, sql_sinks)
     if direct is not None:
         sink_kind, sink_name, target_arg = direct
-        for p_idx in _expr_taint_labels(target_arg, env, funcs, fn.imports, sanitizers):
+        for p_idx in _expr_taint_labels(
+            target_arg, env, funcs, fn.imports, sanitizers, caller_rel_path=fn.rel_path
+        ):
             key: tuple[int, str, tuple[str, ...]] = (p_idx, sink_kind, (fn.name, sink_name))
             if key not in seen_flows:
                 seen_flows.add(key)
@@ -331,8 +381,8 @@ def _record_call_sink_flows(
                 changed = True
 
     callee_name = _attr_chain(stmt.func).split(".")[-1]
-    if callee_name in funcs and callee_name != fn.name:
-        callee = funcs[callee_name]
+    callee = _resolve_callee(callee_name, fn.rel_path, funcs)
+    if callee is not None and callee is not fn:
         for cflow in callee.sink_flows:
             if cflow.depth >= max_call_depth or cflow.param_index >= len(stmt.args):
                 continue
@@ -342,6 +392,7 @@ def _record_call_sink_flows(
                 funcs,
                 fn.imports,
                 sanitizers,
+                caller_rel_path=fn.rel_path,
             )
             for p_idx in arg_labels:
                 chain = (fn.name, *cflow.call_chain)
@@ -381,12 +432,16 @@ def _propagate_taint_summaries(
                 if nodes_visited > max_nodes:
                     break
                 if isinstance(stmt, ast.Assign):
-                    rhs_labels = _expr_taint_labels(stmt.value, env, funcs, fn.imports, sanitizers)
+                    rhs_labels = _expr_taint_labels(
+                        stmt.value, env, funcs, fn.imports, sanitizers, caller_rel_path=fn.rel_path
+                    )
                     for target in stmt.targets:
                         if isinstance(target, ast.Name):
                             env[target.id] = rhs_labels
                 elif isinstance(stmt, ast.Return) and stmt.value is not None:
-                    ret_labels = _expr_taint_labels(stmt.value, env, funcs, fn.imports, sanitizers)
+                    ret_labels = _expr_taint_labels(
+                        stmt.value, env, funcs, fn.imports, sanitizers, caller_rel_path=fn.rel_path
+                    )
                     if not ret_labels.issubset(fn.return_taint_params):
                         fn.return_taint_params |= ret_labels
                         changed = True
@@ -424,7 +479,7 @@ def _build_taint_finding(
         )
     ]
     for hop in cflow.call_chain[:-1]:
-        hop_fn = funcs.get(hop)
+        hop_fn = _resolve_callee(hop, fn.rel_path, funcs)
         hop_path = hop_fn.rel_path if hop_fn else fn.rel_path
         hop_line = getattr(hop_fn.node, "lineno", src_line) if hop_fn else src_line
         flow_steps.append(
@@ -435,7 +490,7 @@ def _build_taint_finding(
             )
         )
     if cflow.call_chain:
-        sink_callee = funcs.get(cflow.call_chain[-1])
+        sink_callee = _resolve_callee(cflow.call_chain[-1], fn.rel_path, funcs)
         sink_path = sink_callee.rel_path if sink_callee else fn.rel_path
         sink_line = getattr(sink_callee.node, "lineno", src_line) if sink_callee else src_line
         flow_steps.append(
@@ -487,16 +542,22 @@ def _detect_cross_function_flows(
         for stmt in ast.walk(fn.node):
             if isinstance(stmt, ast.Assign):
                 rhs = _expr_taint_labels(
-                    stmt.value, env, funcs, fn.imports, sanitizers, source_label=source_sentinel
+                    stmt.value,
+                    env,
+                    funcs,
+                    fn.imports,
+                    sanitizers,
+                    source_label=source_sentinel,
+                    caller_rel_path=fn.rel_path,
                 )
                 for target in stmt.targets:
                     if isinstance(target, ast.Name):
                         env[target.id] = rhs
             elif isinstance(stmt, ast.Call):
                 callee_name = _attr_chain(stmt.func).split(".")[-1]
-                if callee_name not in funcs or callee_name == fn.name:
+                callee = _resolve_callee(callee_name, fn.rel_path, funcs)
+                if callee is None or callee is fn:
                     continue
-                callee = funcs[callee_name]
                 for cflow in callee.sink_flows:
                     if cflow.depth > max_call_depth or cflow.param_index >= len(stmt.args):
                         continue
@@ -507,6 +568,7 @@ def _detect_cross_function_flows(
                         fn.imports,
                         sanitizers,
                         source_label=source_sentinel,
+                        caller_rel_path=fn.rel_path,
                     )
                     if source_sentinel not in arg_labels:
                         continue
